@@ -19,8 +19,8 @@ something outside your diff". Three gates close that gap:
 
 | Gate | Stage | What it makes falsifiable |
 |------|-------|---------------------------|
-| `evidence_verified` | PLAN, REVIEW | The plan's `## Coupling` table — who else writes/reads what you changed. Each row records a read-only search and the count it printed; **`advance` re-runs the command and compares**. A claim that cannot survive its own command is not evidence, and a count that drifted means the ground moved under the claim. |
-| `ac_proofs` | TEST | Each acceptance criterion's test was **watched to go red** without the fix (`{ ac, test, mutation }`). `pipeline proof-stamp` hashes the code under test, so the ledger **expires** when that code changes — which is what stops a fix round from inheriting a proof its own change invalidated. |
+| `evidence_verified` | PLAN, REVIEW | The plan's `## Coupling` table — who else writes/reads what you changed. Each row records a read-only search and the count it printed; **`advance` re-runs the command and compares**. A claim that cannot survive its own command is not evidence, and a count that drifted means the ground moved under the claim. Read-only is checked, not assumed: no shell, and no option that makes the search run a program (`git grep -O`, `rg --pre`). |
+| `ac_proofs` | TEST | Each acceptance criterion's test was **watched to go red** without the fix (`{ ac, test, mutation }`). `pipeline proof-stamp` hashes the code under test — the plan's files and every file `amend-boundary` added since — so the ledger **expires** when that code changes, which is what stops a fix round from inheriting a proof its own change invalidated. |
 | `ac_population` | CONTEXT | Every criterion names the population it is about (`new` / `existing` / `both` / `n-a`) — the question that separates a shipped fix from a fix to the writer only. |
 
 REVIEW also runs **blind first**: pass A sees the diff and the repo but not the
@@ -320,8 +320,15 @@ review_rules: ["docs/review/**"]   # optional — files beyond the defaults a re
 test_layout: { "src/**": "tests/" }   # changed file → its tests
 test_file_pattern: "(_test|_spec|\\.test|\\.spec)\\.[^./]+$"  # optional — what counts as a runnable test file (default shown); helpers/factories under test dirs never run
 conventions: { base_branch: master, branch_pattern: "T-<id>" }
-no_touch: ["vendored/**", "locales/!(en)/**"]
+no_touch: ["vendored/**", "locales/!(en)/**", "schema.lock"]
+generated:                # optional — files a command writes, never a person
+  - { path: "schema.lock", from: "migrations/**" }   # may change only together with one of its inputs
 ```
+
+The write boundary reads a deleted or moved file as touched, the same as an
+edited one. A `generated` file is the exception `no_touch` could not express:
+it changes with one of its `from` inputs (planned or not), and is refused as a
+hand edit otherwise.
 
 Empty slot → the check is skipped and recorded as **UNVERIFIED** in state and
 at every gate (honesty ledger) — degrade gracefully, never fail on a missing asset.

@@ -65,7 +65,8 @@ critic: { rounds: 0, blocking_open: 0 }
 
 ## Affected files
 <!-- A table, one row per file. Columns: Path (backticked) | Change | New?
-     Files the plan CREATES get (new) in the New? column. Keep every path
+     Files the plan CREATES get (new) in the New? column. A file the plan
+     DELETES or MOVES is a row as well — a move lists both paths. Keep every path
      backticked — this section is machine-parsed into the IMPLEMENT write
      boundary; anything outside it blocks the diff.
      | Path | Change | New? |

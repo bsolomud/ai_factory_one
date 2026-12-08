@@ -79,7 +79,13 @@ run its own test database instead of sharing the main checkout's. When the repo 
 key that must be unique across branches (a migrations directory, numbered
 changelogs), propose `keyed_files: [{ glob, key }]` — `key` a regex on the file
 name whose first group is the key; the PR and CI gates check new ones against
-the base tip. Prefill from detection (and from `existing_profile` when
+the base tip. When a `no_touch` path is something a command writes rather than
+a person (a schema dump, generated API docs, a lockfile), ask what it is rebuilt
+from and propose `generated: [{ path, from }]` beside the `no_touch` rule —
+`path` a glob of the outputs, `from` the glob(s) of their inputs. The output
+may then change in a change that also changes an input; a hand edit stays
+refused. Without it, every change that legitimately rebuilds the file is
+blocked. Prefill from detection (and from `existing_profile` when
 re-onboarding). Never ask about task-tracker access here.
 
 Ask how a change is **run**, not just tested: `commands.verify` — one fast,
@@ -117,7 +123,7 @@ any code is written. Leave empty if the developer has nothing to name.
 `profile.yml` at `profile_path`, with: `commands` slots (each command entry
 carries a `verified:` tier — `config` | `liveness` | `executed` — from step 1;
 an empty slot = recorded honestly, checks become UNVERIFIED), `test_layout`,
-`conventions`, `no_touch`, `keyed_files` when proposed, `bindings` (mode +
+`conventions`, `no_touch`, `generated` and `keyed_files` when proposed, `bindings` (mode +
 per-capability source/path/sha), and `evidence_hashes` for the files detection relied on (`pipeline hash` again).
 
 ### 5. Confirm

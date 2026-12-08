@@ -6,7 +6,7 @@ import { artifactFor, CHECK_MODES } from './config.js'
 import { proofStamp } from './scan.js'
 import { isStacked } from './basehealth.js'
 import { claimRef, writtenClaims } from './claims.js'
-import { changedFiles, diffBase, isTestFile, matchesAny, REQUIRED_SLOTS, resolveSlot, reviewRuleGlobs, sourceFilesNeedingSpecs, substitute, targetedTests, untrackedFiles } from './profile.js'
+import { changedFiles, diffBase, generatedRules, isTestFile, matchesAny, REQUIRED_SLOTS, resolveSlot, reviewRuleGlobs, sourceFilesNeedingSpecs, substitute, targetedTests, untrackedFiles } from './profile.js'
 import { readEvents, SKIP_KINDS } from './state.js'
 
 // Every validator: (ctx, param) → {ok:true} | {ok:false, reasons:[...]} | {skip:true, reason}.
@@ -21,7 +21,36 @@ const artifactAbs = (ctx, rel) => path.join(ctx.runDir, rel)
 // pilot gate reported a slow suite stopped at the limit as "command failed
 // (exit ?)", and the stage hunted for a defect that did not exist.
 const commandTimeout = entry => (Number(entry?.timeout) > 0 ? Number(entry.timeout) : 600) * 1000
-const timedOut = e => e?.signal === 'SIGTERM' || e?.code === 'ETIMEDOUT' || /ETIMEDOUT/.test(String(e?.message))
+const timedOut = e => !overflowed(e) && (e?.signal === 'SIGTERM' || e?.code === 'ETIMEDOUT' || /ETIMEDOUT/.test(String(e?.message)))
+
+// What a profile command may print before it is stopped. Node's own limit for
+// a captured command is 1 MiB, and going over it kills the command with the
+// same signal a timeout does: a suite that exited 0 after 1.5 MB of warnings
+// was blocked in a quarter of a second and reported as "TIMED OUT after 600s".
+// Only the last lines are ever shown, so the limit is a memory guard — far
+// above any real run — and going over it is named for what it is.
+const COMMAND_OUTPUT_LIMIT = 64 * 1024 * 1024
+const overflowed = e => e?.code === 'ENOBUFS' || /ENOBUFS/.test(String(e?.message))
+
+// One profile command, run the way every gate runs it. null when it passed,
+// else the reason — a failure, a timeout and an output overflow each say which
+// they are, because the stage acts differently on each.
+function commandFailure(ctx, cmd, entry, label = 'command') {
+  const timeout = commandTimeout(entry)
+  try {
+    execSync(cmd, { cwd: ctx.repoDir, stdio: 'pipe', timeout, maxBuffer: COMMAND_OUTPUT_LIMIT, env: commandEnv(ctx) })
+    return null
+  } catch (e) {
+    const tail = lastLines(`${e.stdout ?? ''}\n${e.stderr ?? ''}`, 50)
+    if (overflowed(e)) {
+      return `${label} printed more than ${COMMAND_OUTPUT_LIMIT / 1024 / 1024} MB and was stopped there (it did not fail — nobody saw how it ended): ${cmd}\n${tail}\nMake it quieter (a terser formatter, fewer warnings) or narrow what it runs; this is not a defect of the change`
+    }
+    if (timedOut(e)) {
+      return `${label} TIMED OUT after ${timeout / 1000}s (it did not fail — it was stopped): ${cmd}\n${tail}\nNarrow what it runs, or give this command its own 'timeout:' (seconds) in the profile; this is not a defect of the change`
+    }
+    return `${label} failed (exit ${e.status ?? '?'}): ${cmd}\n${tail}\nFix the failures, then run 'pipeline advance' again`
+  }
+}
 
 // Every profile command a gate runs sees the run's environment number, so a
 // repo can key its per-run test database on PIPELINE_ENV_NUMBER without a
@@ -35,7 +64,7 @@ const commandEnv = ctx => ctx.state?.env_number != null
 // subprocess once, not once per validator.
 const ctxChangedFiles = (ctx, opts = {}) => {
   const memo = (ctx._memo ??= {})
-  const key = opts.includeUntracked ? 'changed+untracked' : 'changed'
+  const key = `changed${opts.includeUntracked ? '+untracked' : ''}${opts.includeDeleted ? '+deleted' : ''}`
   return memo[key] ??= changedFiles(ctx.repoDir, ctx.state?.git?.base || 'master', opts)
 }
 const ctxUntrackedFiles = ctx => (ctx._memo ??= {}).untracked ??= untrackedFiles(ctx.repoDir)
@@ -157,16 +186,9 @@ export const validators = {
       const testsForCmd = scopedTests.length ? scopedTests : tests
       const resolved = substitute(entry.run, { files: scoped, tests: testsForCmd, envNumber: ctx.state?.env_number })
       if (resolved.skip) { skipped.push(`'${entry.run}' skipped: ${resolved.skip}`); continue }
-      const timeout = commandTimeout(entry)
-      try {
-        execSync(resolved.cmd, { cwd: ctx.repoDir, stdio: 'pipe', timeout, env: commandEnv(ctx) })
-        ran++
-      } catch (e) {
-        const tail = lastLines(`${e.stdout ?? ''}\n${e.stderr ?? ''}`, 50)
-        reasons.push(timedOut(e)
-          ? `command TIMED OUT after ${timeout / 1000}s (it did not fail — it was stopped): ${resolved.cmd}\n${tail}\nNarrow what it runs, or give this command its own 'timeout:' (seconds) in the profile; this is not a defect of the change`
-          : `command failed (exit ${e.status ?? '?'}): ${resolved.cmd}\n${tail}\nFix the failures, then run 'pipeline advance' again`)
-      }
+      const failure = commandFailure(ctx, resolved.cmd, entry)
+      if (failure) reasons.push(failure)
+      else ran++
     }
     if (reasons.length) return { ok: false, reasons }
     if (ran === 0) {
@@ -182,16 +204,9 @@ export const validators = {
           for (const entry of fallback) {
             const resolved = substitute(entry.run, { files, tests, envNumber: ctx.state?.env_number })
             if (resolved.skip) continue
-            const timeout = commandTimeout(entry)
-            try {
-              execSync(resolved.cmd, { cwd: ctx.repoDir, stdio: 'pipe', timeout, env: commandEnv(ctx) })
-              ran++
-            } catch (e) {
-              const tail = lastLines(`${e.stdout ?? ''}\n${e.stderr ?? ''}`, 50)
-              reasons.push(timedOut(e)
-                ? `test_fallback TIMED OUT after ${timeout / 1000}s (stopped, not failed): ${resolved.cmd}\n${tail}\nGive it its own 'timeout:' (seconds) in the profile`
-                : `test_fallback failed (exit ${e.status ?? '?'}): ${resolved.cmd}\n${tail}\nFix the failures, then run 'pipeline advance' again`)
-            }
+            const failure = commandFailure(ctx, resolved.cmd, entry, 'test_fallback')
+            if (failure) reasons.push(failure)
+            else ran++
           }
           if (reasons.length) return { ok: false, reasons }
           if (ran > 0) return ok()
@@ -674,8 +689,9 @@ export const validators = {
     // amendment (`pipeline amend-boundary`), so the boundary is the union.
     const affected = [...new Set([...declared, ...boundaryAmendments(artifact.body)])]
     // Boundary enforcement DOES want untracked files: a run's brand-new file that
-    // isn't committed yet is still an out-of-plan write we must catch.
-    const files = ctxChangedFiles(ctx, { includeUntracked: true })
+    // isn't committed yet is still an out-of-plan write we must catch. And
+    // removed ones: deleting a file, or moving it away, is a write to its path.
+    const files = ctxChangedFiles(ctx, { includeUntracked: true, includeDeleted: true })
     const allowedTests = targetedTests(ctx.repoDir, affected, ctx.profile)
     const noTouch = ctx.profile?.no_touch || []
     const testDirs = Object.values(ctx.profile?.test_layout || {})
@@ -686,13 +702,21 @@ export const validators = {
     // appeared DURING the run are the pipeline's responsibility.
     const ambient = new Set(ctx.state?.git?.baseline_untracked || [])
     const exempt = touchExemptions(ctx)
+    // A generated file (profile `generated:`) belongs to the change that
+    // changes one of its inputs: it is that change's output, whether or not
+    // the plan thought to list it, and whatever no_touch says about hand edits.
+    const generated = generatedRules(ctx.profile)
+    const inputsOf = file => generated.filter(g => matchesAny(file, [g.path])).flatMap(g => g.from)
     const reasons = []
     const outOfPlan = []
     for (const file of files) {
       if (ambient.has(file)) continue
+      const inputs = inputsOf(file)
+      if (inputs.length && files.some(f => f !== file && !ambient.has(f) && matchesAny(f, inputs))) continue
       if (matchesAny(file, noTouch)) {
         if (exempt(file)) continue
-        reasons.push(`working tree touches ${file}, which matches a no_touch rule in the repo profile — revert this change; the pipeline must never modify it. If the developer explicitly asked for this change and it is committed: 'pipeline allow-touch --commit <sha> --reason "<what they asked for>"' exempts exactly that commit's content`)
+        const rebuilt = inputs.length ? ` It is generated from ${inputs.join(', ')} and may change only in a change that also changes one of those — this one changes none, so this is not a rebuild.` : ''
+        reasons.push(`working tree touches ${file}, which matches a no_touch rule in the repo profile — revert this change; the pipeline must never modify it.${rebuilt} If the developer explicitly asked for this change and it is committed: 'pipeline allow-touch --commit <sha> --reason "<what they asked for>"' exempts exactly that commit's content`)
         continue
       }
       const isAllowed = affected.some(a => file === a || file.startsWith(a.endsWith('/') ? a : a + '/'))
@@ -838,7 +862,10 @@ export const validators = {
       }
       const readings = evidenceReadings(command, rawCommand)
       if (!readings.length) {
-        reasons.push(`'## ${sectionName}' row "${where}" records \`${command}\`, which is not a re-runnable read-only search — the gate re-runs it, so it must start with 'git grep', 'grep' or 'rg' and carry no shell operators (no |, ;, &&, $(), >)`)
+        const runs = programOption(tokenizeCommand(command))
+        reasons.push(runs
+          ? `'## ${sectionName}' row "${where}" records \`${command}\`, whose option ${runs} makes the search run a program — the gate re-runs every row unattended, so it re-runs only what can do nothing but read. It was not run. Record the search without that option`
+          : `'## ${sectionName}' row "${where}" records \`${command}\`, which is not a re-runnable read-only search — the gate re-runs it, so it must start with 'git grep', 'grep' or 'rg' and carry no shell operators (no |, ;, &&, $(), >)`)
         continue
       }
       if (hits == null) {
@@ -921,7 +948,7 @@ export const validators = {
     const stamp = report.frontmatter?.proof_stamp
     const planRel = artifactFor(ctx.config, '-plan.md')
     const plan = planRel && parseArtifact(artifactAbs(ctx, planRel))
-    const affected = plan ? pathsInSection(sections(plan.body)['Affected files'] ?? '').map(p => p.path) : []
+    const affected = plan ? stampedPaths(plan.body) : []
     if (affected.length > 0 && proved.size > 0) {
       const current = proofStamp(ctx.repoDir, affected)
       if (!stamp) {
@@ -1248,6 +1275,19 @@ function evidenceRows(text) {
   return rows
 }
 
+// The code a proof ledger is evidence about — what `pipeline proof-stamp`
+// hashes and the TEST gate re-hashes: the plan's '## Affected files' AND every
+// path added to the boundary afterwards. One definition for both, or they
+// drift. The amendments were left out at first, so a file the change needed
+// badly enough to widen the plan for was the one file whose later edits never
+// expired a proof (7 of 46 recorded runs amended; most of those paths are code).
+export function stampedPaths(planBody) {
+  return [...new Set([
+    ...pathsInSection(sections(planBody)['Affected files'] ?? '').map(p => p.path),
+    ...boundaryAmendments(planBody)
+  ])]
+}
+
 // Read-only searches only. The gate RE-RUNS what the artifact recorded, so the
 // command must be incapable of changing anything — and it is parsed into argv
 // and executed without a shell, which makes metacharacters inert rather than
@@ -1275,7 +1315,43 @@ function evidenceArgv(cmd) {
   if (SHELL_OPERATORS.test(unquoted)) return null
   const argv = tokenizeCommand(cmd)
   if (argv.length === 0) return null
-  return EVIDENCE_PREFIXES.some(p => p.every((tok, i) => argv[i] === tok)) ? argv : null
+  if (!EVIDENCE_PREFIXES.some(p => p.every((tok, i) => argv[i] === tok))) return null
+  return programOption(argv) ? null : argv
+}
+
+// The option, if any, that makes a search RUN A PROGRAM. No shell is not
+// enough to make a command read-only: `git grep -O<program>` hands the
+// matching files to any program ("the pager"), and `rg --pre <program>` runs
+// one per searched file. A Coupling row carrying either was executed by the
+// gate, unattended, with no permission prompt — and passed, because the
+// program printed nothing. Options are read the way the tools read them: up to
+// `--`, a short cluster left to right until a letter that takes a value, and a
+// value is never mistaken for an option (`-e -Oops` is a pattern).
+const GIT_GREP_VALUE_SHORTS = 'efABCm'
+const RG_VALUE_OPTIONS = new Set(['-e', '--regexp', '-f', '--file', '-g', '--glob', '--iglob', '-t', '--type', '-T', '--type-not', '-r', '--replace'])
+
+export function programOption(argv) {
+  const git = argv[0] === 'git'
+  const rg = argv[0] === 'rg'
+  if (!git && !rg) return null // grep has no option that runs anything
+  let isValue = false
+  for (const a of argv.slice(git ? 2 : 1)) {
+    if (isValue) { isValue = false; continue }
+    if (a === '--') break
+    if (rg) {
+      if (/^--(pre|hostname-bin)(=|$)/.test(a)) return a.split('=')[0]
+      isValue = RG_VALUE_OPTIONS.has(a)
+      continue
+    }
+    if (/^--open-files-in-pager(=|$)/.test(a)) return '--open-files-in-pager'
+    if (!/^-[A-Za-z]/.test(a)) continue
+    const letters = a.slice(1)
+    for (let i = 0; i < letters.length; i++) {
+      if (letters[i] === 'O') return '-O'
+      if (GIT_GREP_VALUE_SHORTS.includes(letters[i])) { isValue = i === letters.length - 1; break }
+    }
+  }
+  return null
 }
 
 // `git grep … [-- paths]` with a commit inserted, so it searches that commit.

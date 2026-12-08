@@ -2,7 +2,9 @@
 
 Produce an implementation plan good enough that IMPLEMENT is mechanical. The
 plan's `## Affected files` (a table: Path | Change | New?) becomes the enforced
-write boundary — keep every path backticked, and be complete.
+write boundary — keep every path backticked, and be complete. A file the change
+deletes or moves away is a row too (for a move: the old path and the new one);
+the boundary reads a removed file as touched.
 
 **Execution model**: the dispatcher orchestrates three fresh-context
 specialists — **pipeline-planner** owns and writes the artifact

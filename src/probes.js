@@ -65,6 +65,8 @@ export function classifyProbeCommand(cmd) {
   if (SHELL_OPERATORS.test(text.replace(/"[^"]*"|'[^']*'/g, ''))) return null
   const argv = text.trim().split(/\s+/)
   if (argv[0] === 'gh' && argv[1] === 'api' && argv.some(a => GH_API_WRITE_FLAGS.includes(a))) return null
+  // `git diff|log|show --output=<file>` writes that file: not an inspection.
+  if (argv[0] === 'git' && argv.some(a => /^--output(=|$)/.test(a))) return null
   return INSPECT_PREFIXES.some(p => p.every((tok, i) => argv[i] === tok)) ? 'inspect' : null
 }
 

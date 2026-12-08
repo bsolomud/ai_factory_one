@@ -412,6 +412,12 @@ appends a line to the plan's `## Amendments`. Never run it on a stage agent's
 behalf or to clear a block the developer did not ask for; that is a real
 `no_touch` violation, so revert it. Mention the exemption at the next gate.
 
+A file that a command rebuilds (a schema dump, generated API docs) needs none
+of this when the profile lists it under `generated: [{ path, from }]`: it may
+change in a change that also changes one of its `from` inputs, with no commit
+and no exemption. If such a file keeps getting blocked, say so to the developer
+and propose the rule (`/pipeline onboard`) — do not reach for `allow-touch`.
+
 ## The developer reverses an earlier decision → `pipeline decision-changed`
 
 When the developer changes something they decided earlier (an answered

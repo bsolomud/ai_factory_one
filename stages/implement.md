@@ -36,6 +36,9 @@ starting over.
   `## Deviations` in `03-progress.md` and **surface it at this gate** — the
   developer approved a plan that did not include this file, and they get to see
   that it grew. A `no_touch` path is refused outright; no amendment overrides it.
+  The one exception is the profile's: a file listed under `generated:` may
+  change in a subtask that also changes one of its inputs — rebuild it with the
+  repo's own command, never by hand (the write hook refuses a hand edit).
 - If the implementer returns a **deviation beyond mechanical detail** (a design
   change, not just an extra file): do NOT proceed — append the amendment to the
   plan's `## Amendments`, record it under `## Deviations`, and surface it at this

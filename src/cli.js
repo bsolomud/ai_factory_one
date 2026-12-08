@@ -10,7 +10,7 @@ import { aggregate, runMetrics } from './metrics.js'
 import { boundaryAmendments, parseArtifact, pathsInSection, sections } from './artifacts.js'
 import { reconcile } from './reconcile.js'
 import { appendEvent, FINDING_CLASSES, newState, readEvents, readState, ROUND_SOURCES, writeState } from './state.js'
-import { runValidators } from './validators.js'
+import { runValidators, stampedPaths } from './validators.js'
 import { couplingRow, matchingProbes, probeIssues, readProbes } from './probes.js'
 import { checkoutBranch, createWorktree, deleteBranch, mainWorktreeDir, removeWorktree } from './worktree.js'
 import * as paths from './paths.js'
@@ -97,7 +97,9 @@ const commands = {
     if (!plan) {
       return emit({ verdict: 'ERROR', error: `no plan artifact yet — the stamp covers the plan's '## Affected files', so PLAN must be complete first` }, 1)
     }
-    const affected = pathsInSection(sections(plan.body)['Affected files'] ?? '').map(p => p.path)
+    // The same paths the TEST gate re-hashes: the approved files and every
+    // path the boundary gained since (amend-boundary).
+    const affected = stampedPaths(plan.body)
     if (affected.length === 0) {
       return emit({ verdict: 'ERROR', error: `the plan's '## Affected files' lists no paths — nothing to stamp` }, 1)
     }
@@ -1816,7 +1818,9 @@ function runEnvChecks(entries, workdir, timeout = 300_000, envNumber = null) {
   for (const entry of entries) {
     const name = entry.name || commandPrefix(entry.run) || entry.run
     try {
-      execSync(withEnvNumber(entry.run, envNumber), { cwd: workdir, stdio: 'pipe', timeout, env })
+      // maxBuffer: Node stops a captured command at 1 MiB of output and reports
+      // it like a failure — a passing check that is merely loud must pass.
+      execSync(withEnvNumber(entry.run, envNumber), { cwd: workdir, stdio: 'pipe', timeout, env, maxBuffer: 64 * 1024 * 1024 })
       results.push({ check: name, status: 'pass' })
     } catch (e) {
       const out = `${e.stdout ?? ''}\n${e.stderr ?? ''}`.trim().split('\n').slice(-8).join('\n')

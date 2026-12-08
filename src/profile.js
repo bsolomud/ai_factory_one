@@ -55,6 +55,11 @@ export function validateProfile(profile) {
   }
 
   if ('no_touch' in profile && !Array.isArray(profile.no_touch)) errors.push("'no_touch' must be a list of globs")
+  if ('generated' in profile) {
+    const shape = "'generated' must be a list of { path, from } — path: a glob of files a command writes; from: the glob (or list of globs) of the inputs they are rebuilt from"
+    if (!Array.isArray(profile.generated)) errors.push(shape)
+    else if (profile.generated.some(g => !g || typeof g.path !== 'string' || !g.path || !fromGlobs(g).length)) errors.push(shape)
+  }
   if ('test_layout' in profile && (typeof profile.test_layout !== 'object' || Array.isArray(profile.test_layout))) errors.push("'test_layout' must be a mapping of src-glob → test-dir")
   if ('keyed_files' in profile) {
     if (!Array.isArray(profile.keyed_files)) errors.push("'keyed_files' must be a list of { glob, key } — key is a regex on the file name whose first group is the key")
@@ -78,6 +83,21 @@ export function validateProfile(profile) {
     if (b.source === 'repo' && !b.sha) warnings.push(`bindings.${cap}: no content hash — staleness of this binding cannot be detected`)
   }
   return { errors, warnings }
+}
+
+// Files a command writes, never a person: a schema dump, generated API docs,
+// a lockfile. `no_touch` could only say "never", so the change such a file is
+// rebuilt FOR was blocked every time (five recorded blocks), and the one way
+// through needed a commit. A rule names the output and the inputs it is
+// rebuilt from; the output may change in a change that also changes an input.
+// Hand edits stay refused where they happen — the write hook still reads
+// no_touch. Malformed entries are dropped here and named by `doctor`.
+const fromGlobs = rule => (Array.isArray(rule?.from) ? rule.from : [rule?.from]).filter(g => typeof g === 'string' && g)
+
+export function generatedRules(profile) {
+  return (Array.isArray(profile?.generated) ? profile.generated : [])
+    .filter(g => g && typeof g.path === 'string' && g.path && fromGlobs(g).length)
+    .map(g => ({ path: g.path, from: fromGlobs(g) }))
 }
 
 // A slot value may be: a string, a list of strings, or a list of
@@ -230,7 +250,13 @@ export function treeDigest(repoDir, base, ambient = new Set()) {
   } catch { return null }
 }
 
-export function changedFiles(repoDir, base, { includeUntracked = false } = {}) {
+// includeDeleted is for the write boundary alone. A linter must never be handed
+// a path that is gone (see below), but the boundary asks a different question —
+// "what did this change touch?" — and a removed file is touched: a run that
+// deleted a no_touch file, or one the plan never named, passed the gate unseen.
+// --no-renames with it, so a move reports the path it left as well as the one
+// it landed on.
+export function changedFiles(repoDir, base, { includeUntracked = false, includeDeleted = false } = {}) {
   const out = new Set()
   const run = args => {
     try {
@@ -245,7 +271,8 @@ export function changedFiles(repoDir, base, { includeUntracked = false } = {}) {
   // or directory" and false-BLOCKS the gate for every later stage. Same failure
   // class as the untracked-files note above — the linter must only ever see files
   // that are on disk right now.
-  for (const f of run(['diff', '--name-only', '--diff-filter=d', diffBase(repoDir, base)]).split('\n')) if (f.trim()) out.add(f.trim())
+  const filter = includeDeleted ? ['--no-renames'] : ['--diff-filter=d']
+  for (const f of run(['diff', '--name-only', ...filter, diffBase(repoDir, base)]).split('\n')) if (f.trim()) out.add(f.trim())
   if (includeUntracked) {
     for (const f of run(['ls-files', '--others', '--exclude-standard']).split('\n')) if (f.trim()) out.add(f.trim())
   }

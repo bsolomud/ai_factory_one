@@ -68,6 +68,15 @@ export function validateProfile(profile) {
       try { if (!/\((?!\?:)/.test(k.key)) errors.push(`keyed_files: key '${k.key}' needs a capture group around the key`); new RegExp(k.key) } catch (e) { errors.push(`keyed_files: key '${k.key}' is not a valid regex: ${e.message}`) }
     }
   }
+  if ('guards' in profile) {
+    const g = profile.guards
+    if (!g || typeof g !== 'object' || Array.isArray(g)) errors.push("'guards' must be a mapping: { patterns: [regex…], failure_patterns: [regex…] }")
+    else for (const key of ['patterns', 'failure_patterns']) {
+      if (!(key in g)) continue
+      if (!Array.isArray(g[key]) || g[key].some(p => typeof p !== 'string' || !p)) { errors.push(`guards.${key} must be a list of regex strings — each matches an added line that is a guard`); continue }
+      for (const p of g[key]) try { new RegExp(p) } catch (e) { errors.push(`guards.${key}: '${p}' is not a valid regex: ${e.message}`) }
+    }
+  }
   if ('test_file_pattern' in profile) {
     if (typeof profile.test_file_pattern !== 'string') errors.push("'test_file_pattern' must be a string (a JS regex)")
     else try { new RegExp(profile.test_file_pattern) } catch (e) { errors.push(`'test_file_pattern' is not a valid regex: ${e.message}`) }
@@ -83,6 +92,17 @@ export function validateProfile(profile) {
     if (b.source === 'repo' && !b.sha) warnings.push(`bindings.${cap}: no content hash — staleness of this binding cannot be detected`)
   }
   return { errors, warnings }
+}
+
+// Guard-shaped lines, as the repo's profile describes them: `guards.patterns`
+// (rescue and catch clauses, allow / deny / filter / permit lists, fallback
+// flags, lookups that raise on a missing record, scoping calls) and
+// `guards.failure_patterns` (the subset that turns a failure into a skip, a
+// retry or an empty result). Regexes on a line of code — the tool knows no
+// language, so with none declared there is nothing to match.
+export function guardPatterns(profile, key = 'patterns') {
+  const list = Array.isArray(profile?.guards?.[key]) ? profile.guards[key] : []
+  return list.flatMap(p => { try { return [new RegExp(p)] } catch { return [] } })
 }
 
 // Files a command writes, never a person: a schema dump, generated API docs,

@@ -85,7 +85,15 @@ from and propose `generated: [{ path, from }]` beside the `no_touch` rule —
 `path` a glob of the outputs, `from` the glob(s) of their inputs. The output
 may then change in a change that also changes an input; a hand edit stays
 refused. Without it, every change that legitimately rebuilds the file is
-blocked. Prefill from detection (and from `existing_profile` when
+blocked. Propose `guards: { patterns, failure_patterns }` for the stack: regexes
+that match a line of code which decides what input gets through — rescue and
+catch clauses, allow / deny / filter / permit lists, fallback flags, lookups
+that raise when the record is missing, scoping calls — and, as
+`failure_patterns`, the subset that turns a failure into a skip, a retry or an
+empty result. TEST and REVIEW then ask, for every such line a change adds,
+which inputs of its kind it covers; with none declared nothing is asked. Start
+narrow: a pattern that matches half the codebase is turned off within a week.
+Prefill from detection (and from `existing_profile` when
 re-onboarding). Never ask about task-tracker access here.
 
 Ask how a change is **run**, not just tested: `commands.verify` — one fast,
@@ -123,7 +131,7 @@ any code is written. Leave empty if the developer has nothing to name.
 `profile.yml` at `profile_path`, with: `commands` slots (each command entry
 carries a `verified:` tier — `config` | `liveness` | `executed` — from step 1;
 an empty slot = recorded honestly, checks become UNVERIFIED), `test_layout`,
-`conventions`, `no_touch`, `generated` and `keyed_files` when proposed, `bindings` (mode +
+`conventions`, `no_touch`, `generated`, `guards` and `keyed_files` when proposed, `bindings` (mode +
 per-capability source/path/sha), and `evidence_hashes` for the files detection relied on (`pipeline hash` again).
 
 ### 5. Confirm

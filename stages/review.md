@@ -120,6 +120,17 @@ finding — usually about legibility, often about the code.
     not re-stamp without re-running them.
   - A fix that introduces a caller, a persisted value, or a new nil path is a
     new `## Coupling` Subject, not a footnote on an existing row.
+- **Input classes**: read the test report's `## Input classes` — each guard the
+  change adds, the class it must cover, the members. Add any member you can
+  name that the table lacks (a sibling error class, another key of the family,
+  a regional variant, the other input shape, a record deleted meanwhile): each
+  is a finding, and a row. `guard_classes` then wants every member proven — a
+  test, or `not reachable` with a search the gate re-runs.
+- **Failure paths**: failure handling the diff adds (the profile's
+  `guards.failure_patterns`) needs a `failure-path:` row in `## Coupling`
+  naming its file — who reports the failure, what the caller sees, what bounds
+  the wait (`failure_paths`; the shape is in the plan runbook). Re-run the
+  plan's failure-path rows against the shipped code like every other row.
 - **Disputed findings** → record both sides under `## Disputed`; the developer
   arbitrates at the gate.
 - **Untested claims** (`untested_claims` gates it): every row of the test

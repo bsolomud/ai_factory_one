@@ -36,6 +36,11 @@ run, plain words). Below it: Runs analyzed, Classification, Fixes, Outcome.
   A decision changed after the PR was published (`pr_body_current` blocks the
   gate) → the PR body still describes the old one: update it from the
   approved draft and re-run `pipeline pr-opened <url>`.
+- **Reviewers may have spoken since the last round.** `review_asks_current`
+  asks the code host on every check and names asks newer than the last
+  feedback round — threads, review bodies, conversation comments. They are
+  not CI work: tell the developer, and take them in with `/pipeline
+  pr-feedback`.
 - **Stacked run?** The test report's `## Base health` (or a fresh
   `pipeline base-health`) says whether the base is red on its own. A failure
   that also fails on the base is classified **base red** — not this change,

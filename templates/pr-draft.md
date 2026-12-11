@@ -42,3 +42,20 @@ status: draft
 <!-- ONLY for the developer at this gate: the push needs their OK, and any
      action before merge (set a variable on staging, run a migration). Delete
      when the push is the only ask. -->
+
+# Pipeline details
+
+<!-- NOT published: the PR body is everything ABOVE this line. -->
+
+## Claims written
+<!-- One row per sentence above that says "unchanged", "fixes", "closes",
+     "already", "live", "open", "only", "every", "never" and the like
+     (pr_claims lists them). Claim: the sentence as the draft has it — its
+     first words are enough. Proof: what was run, in backticks; or
+     'narrowed: <what it said before>'; or 'Not verified' with a PR note that
+     Testing notes carries word for word. A claim about work outside this repo
+     needs the link AND the command that read it.
+     | Claim | Proof | PR note |
+     |-------|-------|---------|
+     | Timing is unchanged | `spec/sync_spec.rb:40` — one call, same timeout | |
+     | The sibling form is fixed in another PR | https://… read with `gh pr view 12` | | -->

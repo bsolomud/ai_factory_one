@@ -22,6 +22,10 @@ conventions (profile commands + bound docs).
   `pipeline amend-boundary <path> --reason "<why>"`, then say so in your summary
   so the developer sees at the gate that the plan grew. A `no_touch` path is
   refused — that one you return as a proposed amendment for the developer.
+- A guard you write (a rescue or filter list, a fallback, a scope, a lookup
+  that raises) covers its class, not the one input the task shows: start from
+  the library's hierarchy or the full key family, and name in your summary any
+  member you left out.
 - Before you return, run `pipeline check`. It runs exactly what the gate will
   run and records nothing, so a failure found here costs you an edit and a
   failure found at `advance` costs a whole dispatch. Returning on a red check

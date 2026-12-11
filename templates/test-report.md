@@ -54,6 +54,20 @@ proof_stamp:
      | plan risk (same wording) | the test that pins it | covered |
      | AC#1 — what must be true | the test that proves it | covered | -->
 
+## Input classes
+<!-- ONLY when the profile declares guards.patterns and the change adds a line
+     that matches (guard_classes lists them). One row per MEMBER of the class a
+     guard must cover. Class: named from its source — the library's error
+     superclass, the full key family, the lookup chain, every input shape the
+     framework accepts, an absent record, a size over the store's limit.
+     Proof: the test covering that member, in backticks, or
+     'not reachable: `<read-only search>` = <lines it prints>' (re-run at REVIEW).
+     Delete the section when no guard was added.
+     | Guard | Class | Member | Proof |
+     |-------|-------|--------|-------|
+     | `app/x.rb:41` | every error the client raises | timeout | `spec/x_spec.rb:12` |
+     | `app/x.rb:41` | every error the client raises | certificate failure | not reachable: `git grep -n verify_mode -- app lib` = 0 | -->
+
 ## Added tests
 <!-- Tests written/extended in this stage. Only green tests are presented. -->
 

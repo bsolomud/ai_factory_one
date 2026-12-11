@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { commandPrefix, currentBranch, loadProfile, matchesAny, resolveSlot } from './profile.js'
 import { appendEvent, readEvents, readState } from './state.js'
+import { openPrFeedback } from './retro.js'
 import * as paths from './paths.js'
 
 // PreToolUse hook: enforcement OUTSIDE the model. Exit 0 = allow,
@@ -53,18 +54,28 @@ export function guard(mode, input) {
   if (mode === 'unmark') return unmarkSession(input)
   const result = decide(mode, input)
   if (mode === 'bash' && result.decision === 'allow') {
-    const context = reworkAdvice(input)
-    if (context) return { ...result, context }
+    const rework = reworkCheck(input)
+    if (rework?.block) return deny(rework.block)
+    if (rework?.advice) return { ...result, context: rework.advice }
   }
   return result
 }
 
 // Review fixes on a closed run's branch, outside a feedback round: two pilot
 // PRs took every post-PR fix this way, in plain sessions, and the feedback
-// procedure's rules never applied. Advice only — never a block — and in any
-// session, engaged or not, because that is where these commits are made.
-// Costs nothing unless the command really commits or pushes.
-function reworkAdvice(input) {
+// procedure's rules never applied. Judged in any session, engaged or not,
+// because that is where these commits are made. Costs nothing unless the
+// command really commits or pushes.
+//
+// A commit gets advice, never a block. A push is refused in ONE case: the PR
+// is open and reviewers have said something newer than the last feedback round
+// (or the last recorded waiver). Advice alone did not hold — a later PR's fix
+// was committed three days before the round that records it was opened, so the
+// fix got no coupling row, no re-proof and no description refresh. The round
+// has to exist before the fix leaves the machine. The developer's own push
+// ('!' or a terminal) is never judged, and when the code host cannot be asked
+// the push goes through with the advice.
+function reworkCheck(input) {
   try {
     const verbs = gitInvocations(input.tool_input?.command || '')
     if (!verbs.includes('commit') && !verbs.includes('push')) return null
@@ -85,9 +96,21 @@ function reworkAdvice(input) {
       const lastRound = events.filter(e => e.event === 'round_opened').at(-1)
       const open = lastRound && !events.some(e => e.event === 'round_closed' && e.n === lastRound.n)
       if (open && ['pr', 'ci'].includes(lastRound.source)) continue
-      return `This branch belongs to pipeline run ${id}, which already passed CI with PR #${pr.number} open. If this change answers review comments, record it as a feedback round first: 'pipeline round open pr --repo ${slug} --run ${id} --ref ${pr.url || pr.number}', then follow ~/.ai_factory_one/stages/pr-feedback.md (a coupling row per fix, re-prove the claims it touches, refresh the PR body), and 'pipeline round close' when done.`
+      const openRound = `pipeline round open pr --repo ${slug} --run ${id} --ref ${pr.url || pr.number}`
+      if (verbs.includes('push')) {
+        const answered = events
+          .filter(e => (e.event === 'round_opened' && e.source === 'pr') || e.event === 'round_waived')
+          .reduce((latest, e) => Math.max(latest, Date.parse(e.at) || 0), 0)
+        let seen = null
+        try { seen = openPrFeedback(repoDir, pr.number, answered) } catch { /* code host unreachable — advice only */ }
+        if (seen && !seen.open) continue // merged or closed: nothing left to answer
+        if (seen?.newer.length) {
+          return { block: `[run ${id}] git push is held: PR #${pr.number} has ${seen.newer.length} review comment(s) newer than the last recorded feedback round (latest ${seen.newer.at(-1)}), and no round is open. A fix pushed outside a round gets no coupling row, no re-proof and no PR-body refresh — that is where the next round of comments comes from. Open the round first: '${openRound}', follow ~/.ai_factory_one/stages/pr-feedback.md, then push. If this push does not answer those comments (a base merge, a CI retry), say so on the record and push again: 'pipeline round waive --repo ${slug} --run ${id} --reason "<why>"'.` }
+        }
+      }
+      return { advice: `This branch belongs to pipeline run ${id}, which already passed CI with PR #${pr.number} open. If this change answers review comments, record it as a feedback round first: '${openRound}', then follow ~/.ai_factory_one/stages/pr-feedback.md (a coupling row per fix, re-prove the claims it touches, refresh the PR body), and 'pipeline round close' when done.` }
     }
-  } catch { /* advice only — never break a tool call */ }
+  } catch { /* never break a tool call */ }
   return null
 }
 

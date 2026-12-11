@@ -24,12 +24,13 @@ status: draft
 # Pipeline details
 
 ## Comments
-<!-- One row per unresolved review thread THIS round. Verify each claim against
-     the code before classifying. Class: code-change / design-change /
+<!-- One row per ask THIS round — paste the comment_rows 'pipeline round open pr'
+     printed (threads, review bodies, conversation comments), keep their ids.
+     Verify each claim against the code before classifying. Class: code-change / design-change /
      answer-only / out-of-scope / disputed.
      | # | Author · location | Comment (gist) | Class | Proposed action |
      |---|-------------------|----------------|-------|-----------------|
-     | 1 | @rev · app/x.rb:42 | "…" | code-change | change X to Y (reopen IMPLEMENT) | -->
+     | A1 | @rev · app/x.rb:42 | "…" | code-change | change X to Y (reopen IMPLEMENT) | -->
 
 ## Replies
 <!-- Drafted replies for answer-only and disputed rows — verbatim, ready to
@@ -37,9 +38,27 @@ status: draft
      the developer's call. -->
 
 ## Outcome
-<!-- Filled as the round resolves: which comments were accepted (reopen target,
-     what was dispatched), rejected/answered (reply posted), deferred
-     (follow-up ticket). -->
+<!-- One row per ask id, decided before 'pipeline round close' (it checks):
+     fixed — the commit · accepted — the stage the run reopens to · refuted —
+     the reply (its link, or where the draft is) · deferred — a tracker key or
+     link, or 'no ticket' when the developer picked that · not-an-ask — why.
+     | Ask | Outcome | Reference |
+     |-----|---------|-----------|
+     | A1 | accepted | reopen IMPLEMENT |
+     | A2 | deferred | PROJ-123 |
+     | A3 | refuted | reply 1 in '## Replies' | -->
+
+## Late commits
+<!-- ONLY when 'pipeline round open pr' printed late_commits: fixes committed
+     before this round was opened. One row or more per commit, the first cell
+     starting with its hash. The evidence command is a read-only search
+     (git grep / grep / rg) for who else writes or reads what the commit
+     touched; Hits is the number of lines it prints. 'pipeline round close'
+     re-runs every row and is refused while a late commit has none. Delete the
+     section when no commit was late.
+     | Commit | Evidence command | Hits | Disposition |
+     |--------|------------------|------|-------------|
+     | `1a2b3c4d5e6` | `git grep -n notify_mode -- app lib` | 3 | 2 reads (safe), 1 sibling writer — same gap, fixed in this round | -->
 
 ## History
 <!-- Append-only archive of superseded ROUNDS. Empty until round 2. Move the

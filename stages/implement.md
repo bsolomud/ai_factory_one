@@ -24,6 +24,15 @@ starting over.
   a collision, generate a fresh one the same way. Round values collide with
   other branches that chose the same round value; a pilot run collided twice
   this way. `keyed_file_collision` checks against the base tip at PR and CI.
+- **A guard starts from its class, not from the input in the task.** Writing a
+  rescue or catch list, an allow / deny / filter list, a fallback, a lookup
+  that raises when the record is gone, a scope: begin from the source of the
+  class — the library's error hierarchy, the full key family, the lookup
+  chain, every input shape the framework accepts, an absent record, a value
+  over the store's size limit — and cover its members, or say which you leave
+  out. Eleven reviewer findings in one batch were first-draft guards written
+  for the one error or key the task showed. TEST lists each guard's class and
+  members in `## Input classes` (`guard_classes`); leave it something to list.
 - **Check before you claim.** Run `pipeline check` when the subtask looks done:
   same validators as the gate, nothing recorded, no round-trip. `advance` is for
   certifying finished work, not for finding out what is wrong with it.

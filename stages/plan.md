@@ -80,6 +80,23 @@ Work the list; give every question that applies a row:
 - what becomes **newly reachable** — or newly unreachable — because of this?
 - what used to fail **loudly** here and would now fail silently?
 
+**A failure the change makes quiet gets a row of its own** (`failure_paths`
+checks). When a step swallows, retries, skips or falls back on a failure, the
+readers that matter are not readers of a symbol: the code that reports the
+failure, the caller that receives the empty result, and the timeout or retry
+limit that decides how long it all takes. Five reviewer findings in one batch
+were exactly these — a skipped remote failure its caller read as a wrong
+password, a skip resting on a timeout nobody had set, a three-week retry that
+reported only after its last attempt. Write the row as
+`failure-path: <what fails, and where>` | the search that finds the caller |
+Hits | `Reported by: <the reporting call — on the first failure, every
+failure, or only on exhaustion>; Caller sees: <what it does with the empty,
+default or skipped result>; Bounded by: <the limit, with the search that shows
+where it is set, in backticks — or none set>`. `none set` and `only on
+exhaustion` are decisions, not details: put each to the developer as a pick in
+`## Questions for you`, and record the choice in the row as
+`; Decision: <their choice>`.
+
 `Hits: 0` is a real and often decisive answer: it is how you prove nothing else
 writes a column, which is how you find out there is no backfill. Disposition
 must say what the hits MEAN — an undispositioned hit is an unread caller.

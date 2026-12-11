@@ -19,8 +19,8 @@ export const retroDir = () => path.join(paths.home(), 'retro')
 export const proposalsFile = () => path.join(retroDir(), 'proposals.md')
 const ledgerFile = () => path.join(retroDir(), 'ledger.jsonl')
 
-const gh = (args, cwd) => execFileSync(process.env.PIPELINE_GH || 'gh', args, {
-  cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 1 << 26
+const gh = (args, cwd, timeout = 60_000) => execFileSync(process.env.PIPELINE_GH || 'gh', args, {
+  cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 1 << 26
 })
 
 export function readLedger() {
@@ -104,11 +104,115 @@ function feedback(pr) {
   return out.sort((a, b) => String(a.at).localeCompare(String(b.at)))
 }
 
-function fetchPr(repoPath, number) {
-  const nwo = JSON.parse(gh(['repo', 'view', '--json', 'nameWithOwner'], repoPath)).nameWithOwner
+function fetchPr(repoPath, number, timeout) {
+  const nwo = JSON.parse(gh(['repo', 'view', '--json', 'nameWithOwner'], repoPath, timeout)).nameWithOwner
   const [owner, name] = nwo.split('/')
-  const res = JSON.parse(gh(['api', 'graphql', '-f', `query=${QUERY}`, '-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `number=${number}`], repoPath))
+  const res = JSON.parse(gh(['api', 'graphql', '-f', `query=${QUERY}`, '-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `number=${number}`], repoPath, timeout))
   return res.data?.repository?.pullRequest || null
+}
+
+// What reviewers said on a PR after a moment in time: the moments of every
+// inline comment (replies too — a reviewer answering "still wrong" is an ask),
+// every review that requests changes or carries a body, and every conversation
+// comment a person wrote. The author's own words never count, and neither does
+// a bot's conversation comment (a coverage or deploy note is not a review); a
+// bot's REVIEW does — automated reviewers ask for changes like anyone else.
+export function feedbackAfter(pr, sinceMs) {
+  const me = pr.author?.login
+  const moments = []
+  for (const t of pr.reviewThreads?.nodes || []) {
+    for (const c of t.comments?.nodes || []) if (c.author?.login !== me) moments.push(c.createdAt)
+  }
+  for (const r of pr.reviews?.nodes || []) {
+    if (r.author?.login === me) continue
+    if (r.state === 'CHANGES_REQUESTED' || String(r.body || '').trim()) moments.push(r.submittedAt)
+  }
+  for (const c of pr.comments?.nodes || []) {
+    if (c.author?.login !== me && !isBot(c.author)) moments.push(c.createdAt)
+  }
+  return moments.filter(at => Date.parse(at) > sinceMs).sort()
+}
+
+// For the guard, on a push: is this PR still open, and did reviewers say
+// anything after `sinceMs`? One short ask of the code host; throws when it
+// cannot be reached, and the caller then lets the push through.
+export function openPrFeedback(repoPath, number, sinceMs, timeout = 15_000) {
+  const pr = fetchPr(repoPath, number, timeout)
+  if (!pr || pr.state !== 'OPEN') return { open: false, newer: [] }
+  return { open: true, newer: feedbackAfter(pr, sinceMs) }
+}
+
+// Every ask on a PR since a moment in time, wherever it was written. The
+// feedback procedure took in unresolved threads and request-changes verdicts
+// only, and in one retro batch 16 of 59 valid asks sat somewhere else — inside
+// an approval's body, a commented review, a conversation comment, an automated
+// review. Three merged with no reply and no ticket. A body is split into its
+// asks: one per bullet or headed item, the whole body when it has neither.
+export function splitAsks(body) {
+  const lines = String(body || '').replace(/<!--[\s\S]*?-->/g, '').split('\n')
+  const items = []
+  let current = null
+  let fenced = false
+  for (const line of lines) {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced
+    const start = !fenced && line.match(/^\s{0,3}(?:[-*+]|\d+[.)])\s+(.*)$|^\s{0,3}#{1,6}\s+(.*)$/)
+    if (start) { current = { text: (start[1] ?? start[2]).trim(), headed: start[2] !== undefined }; items.push(current); continue }
+    if (current && line.trim()) current.text += ' ' + line.trim()
+    else if (!line.trim() && current && !current.headed) current = null
+  }
+  const asks = items.map(i => i.text.replace(/\s+/g, ' ').trim()).filter(t => t.replace(/[^\p{L}\p{N}]/gu, '').length >= 8)
+  const whole = lines.join(' ').replace(/\s+/g, ' ').trim()
+  return asks.length ? asks : (whole ? [whole] : [])
+}
+
+export function prAsks(pr, sinceMs = 0) {
+  const me = pr.author?.login
+  const newer = at => Date.parse(at) > sinceMs
+  const found = []
+  for (const t of pr.reviewThreads?.nodes || []) {
+    const theirs = (t.comments?.nodes || []).filter(c => c.author?.login !== me)
+    if (!theirs.length || !theirs.some(c => newer(c.createdAt))) continue
+    const last = theirs.at(-1)
+    found.push({ kind: 'thread', author: theirs[0].author?.login, at: last.createdAt, where: t.path ? `${t.path}${t.line ? `:${t.line}` : ''}` : '', text: String(theirs[0].body || '').replace(/\s+/g, ' ').trim() })
+  }
+  for (const r of pr.reviews?.nodes || []) {
+    if (r.author?.login === me || !newer(r.submittedAt)) continue
+    for (const text of splitAsks(r.body)) found.push({ kind: 'review', author: r.author?.login, at: r.submittedAt, where: String(r.state || '').toLowerCase().replace(/_/g, ' '), text })
+  }
+  for (const c of pr.comments?.nodes || []) {
+    if (c.author?.login === me || !newer(c.createdAt)) continue
+    for (const text of splitAsks(c.body)) found.push({ kind: 'comment', author: c.author?.login, at: c.createdAt, where: 'conversation', text })
+  }
+  return found
+    .sort((a, b) => String(a.at).localeCompare(String(b.at)))
+    .map((a, i) => ({ id: `A${i + 1}`, ...a, text: a.text.slice(0, 400) }))
+}
+
+// One short ask of the code host; throws when it cannot be reached.
+export function fetchAsks(repoPath, number, sinceMs, timeout = 20_000) {
+  const pr = fetchPr(repoPath, number, timeout)
+  if (!pr) throw new Error(`PR #${number} not found`)
+  return { state: pr.state, asks: prAsks(pr, sinceMs) }
+}
+
+// Commits a feedback round would cover but which were made before it was
+// opened: on the run's branch, after the run passed CI, in no earlier round's
+// window. Read from the checked-out branch, so opening a round asks nobody;
+// first-parent, so a merge of the base brings in one commit, not the base's.
+export function lateCommits(events, repoDir, base) {
+  let log
+  try {
+    log = execFileSync('git', ['log', '--first-parent', '--format=%H%x09%cI%x09%s', `${base}..HEAD`], {
+      cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000, maxBuffer: 1 << 24
+    })
+  } catch { return [] }
+  const commits = log.split('\n').filter(Boolean).map(l => {
+    const [oid, at, ...headline] = l.split('\t')
+    return { oid, at, headline: headline.join('\t') }
+  })
+  // A commit an earlier round already carried as late has been accounted for.
+  const carried = new Set(events.flatMap(e => (e.event === 'round_opened' && e.late) || []).map(c => c.oid))
+  return unrecordedRework(events, commits).filter(c => !carried.has(c.oid.slice(0, 11))).reverse()
 }
 
 // What the run itself knew before the PR: its pre-PR findings and rounds,

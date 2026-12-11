@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { humanPart, sections } from './artifacts.js'
 import { diffBase, isTestFile, matchesAny } from './profile.js'
 
 // Claims the change itself writes down. A code comment, a doc sentence or a
@@ -38,7 +39,7 @@ const run = (repoDir, args) => {
 
 // Added lines vs `base`, with their new line numbers; untracked files that
 // were not there when the run began count as wholly added.
-function addedLines(repoDir, base, ambient) {
+export function addedLines(repoDir, base, ambient) {
   const out = []
   let file = null
   let line = 0
@@ -67,6 +68,35 @@ export function writtenClaims(repoDir, base, profile = {}, ambient = new Set()) 
     const syntax = COMMENT.find(([ext]) => ext.test(file))
     return Boolean(syntax && syntax[1].test(text))
   }).map(c => ({ ...c, text: c.text.trim() }))
+}
+
+// The PR description makes claims too, and it is no diff line: in one retro
+// batch seven PRs carried a sentence in the body that the code did not back —
+// "timing is unchanged" on a path that now waited twice, "being fixed
+// elsewhere, a PR is open there" with no such PR, a cache refresh no reader
+// keys on. So the draft's own sentences are read the same way, with the words
+// descriptions lean on added to the list.
+const DESCRIPTION = /\b(unchanged|fix(es|ed)?|closes?|live|open|refresh(es|ed)?|affects?|already)\b/i
+
+// A claim about work OUTSIDE the repo: nothing here can prove it, so it needs
+// the link and the read command that showed it.
+const ELSEWHERE = /\b(fixed|handled|tracked|covered|addressed|done) (elsewhere|separately|in (a|another) (pr|pull request|ticket|repo))\b|\b(pr|pull request|ticket|issue) (is|was|has been) (open|opened|filed|created|raised)\b|\b(ticket|issue|pr|pull request) exists\b/i
+
+export function draftClaims(body, names) {
+  const human = sections(humanPart(body).human)
+  const out = []
+  for (const name of names) {
+    let fenced = false
+    for (const raw of String(human[name] ?? '').split('\n')) {
+      if (/^\s*(```|~~~)/.test(raw)) { fenced = !fenced; continue }
+      const text = raw.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, '').trim()
+      // 'None.' is a section saying it has nothing to say, not a claim.
+      if (fenced || !text || /^[#|>]/.test(text) || /^none\b[\s.]*$/i.test(text)) continue
+      if (!UNIVERSAL.test(text) && !DESCRIPTION.test(text) && !ELSEWHERE.test(text)) continue
+      out.push({ section: name, text, elsewhere: ELSEWHERE.test(text) })
+    }
+  }
+  return out
 }
 
 // `path:12` or `path:10-40` — the lines a row of '## Claims written' covers.

@@ -359,6 +359,13 @@ session; work them as a triaged, gated rework round — never as ad-hoc edits.
      sure it closed the round once every row is decided (`pipeline round list`
      shows an open one). An un-closed round leaves the run's `rounds_to_merge`
      wrong, which is the number this whole flow exists to make true.
+   - `round open pr` printed `late_commits` → fixes were committed before the
+     round. `round close` is refused until each has a row in the artifact's
+     `## Late commits` and the proofs are re-stamped; say so in the report.
+   - The guard held a `git push` (review comments newer than the last round) →
+     open the round first. Only when the push answers no comment: offer the
+     developer the pick (open the round / push without one), and on the second
+     `pipeline round waive --reason "<why>"`.
 5. Replies: once the developer approves the drafted replies (and any reworked
    branch has been pushed), spawn **pipeline-pr-feedback** (`phase: reply`,
    the approved replies listed in the handoff). It posts exactly those,
@@ -428,7 +435,8 @@ decision, in the words the PR should use>" --reason "<why>"`. It appends the
 change to the plan's `## Amendments` and returns the next steps: reopen the
 stage the change starts at; the PR draft must then state the new decision word
 for word (PR gate `decisions_current`); and a PR already published is
-re-published from the approved draft — `gh pr edit <n> --body-file …`, then
+re-published from the approved draft (its text above `# Pipeline details`
+only) — `gh pr edit <n> --body-file …`, then
 `pipeline pr-opened <url>` (CI gate `pr_body_current`). Without it, the code
 follows the new decision while the plan and the PR body keep describing the
 old one, and the next review round finds it (seen in a pilot run).

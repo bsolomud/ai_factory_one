@@ -48,6 +48,8 @@ run directory, and base branch. Read your runbook
 - For each finding, name its siblings: the other inputs of the same kind
   (empty vs missing, oldest vs newest record, malformed encoding,
   out-of-range number). When verifying a fix, check them all.
+- Read the test report's `## Input classes`: for every guard listed, add each
+  member of its class you can name that the table lacks. Each one is a finding.
 - Keep the frontmatter counts current — `findings: { blocking, advisory,
   fixed, disputed }` must match `## Findings` (machine-read: the gate blocks
   while `blocking > 0`; metrics track review effectiveness from them).

@@ -22,6 +22,10 @@ notes), Affected files (complete — the enforced write boundary; `(new)` for
 created files), Coupling, Risks, Subtasks (each one reviewable diff, numbered
 like the steps above), Testing strategy (every acceptance criterion
 traceable to a subtask + test), Critic trace, Open questions.
+A step that swallows, retries, skips or falls back on a failure gets a
+`failure-path:` Coupling row (who reports it, what the caller sees, what bounds
+the wait — the runbook has the shape); `none set` or `only on exhaustion` is a
+question for the developer, never your call.
 Build `## Coupling` with the **change-probes** skill (via the Skill tool; if
 unavailable, Read `~/.claude/skills/change-probes/SKILL.md` and record
 `pipeline used skill change-probes`). Every row is a read-only search plus the

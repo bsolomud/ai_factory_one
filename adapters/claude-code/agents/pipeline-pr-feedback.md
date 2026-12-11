@@ -12,9 +12,11 @@ earlier artifacts in `<run_dir>/artifacts/` carry all prior decisions.
 ## `phase: triage` (default)
 
 1. Read the runbook at the handoff's runbook path. Follow it completely.
-2. Fetch the PR's unresolved review threads via the CLI of the host the PR
-   lives on (e.g. `gh` for GitHub — thread body, author, file:line, plus
-   request-changes review verdicts). If no provider CLI works, STOP and
+2. `pipeline round open pr --ref <PR>` fetches every ask since the last round
+   — threads, review bodies (approvals too) and conversation comments — and
+   prints them with ids. Work from that list. Only if it says the host could
+   not be asked: fetch them yourself via the CLI of the host the PR lives on
+   (e.g. `gh` for GitHub). If no provider CLI works, STOP and
    return the exact ask for the developer to paste the threads; you will be
    respawned with them as developer input.
 3. Verify each comment against the actual code and branch diff, classify per

@@ -41,6 +41,17 @@ the change when the repo can run one.
   The stamp hashes the plan's `## Affected files`, so the ledger EXPIRES the
   moment the code under test changes — which is what stops a later fix round
   from inheriting a proof its own change already invalidated.
+- **Input classes** (`guard_classes` gates it, and lists the guards): when the
+  repo's profile declares `guards.patterns`, every line the change adds that
+  matches is a guard — code deciding which inputs get through. For each, add
+  rows to `## Input classes`: Guard (`path:line`) | Class | Member | Proof.
+  Name the class from its source, not from the task: the library's error
+  superclass, the full key family, the lookup chain (a language and its
+  regional variants), every input shape the framework accepts, an absent or
+  deleted record, a size over the store's limit. One row per member. Proof is
+  the test that covers that member, in backticks, or
+  ``not reachable: `<read-only search>` = <lines it prints>`` — REVIEW re-runs
+  the search. A member with neither is the one the reviewer names.
 - **Run the change, not only its tests** (`verify_ran`). A unit test can pass
   while the feature is broken; starting the app and using it cannot be fooled
   that way. When the profile has a `verify` command, run it; when it binds a

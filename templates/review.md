@@ -66,7 +66,12 @@ findings: { blocking: 0, advisory: 0, fixed: 0, disputed: 0 }
      the fix loop newly wrote or removed.
 
      If a fix in this round introduced a new caller, a new persisted value, or a
-     new nil path, that is a new Subject — not a footnote on an old row. -->
+     new nil path, that is a new Subject — not a footnote on an old row.
+
+     Failure handling the diff adds (profile guards.failure_patterns) needs a
+     'failure-path: `<its file>` …' row: Disposition 'Reported by: …; Caller
+     sees: …; Bounded by: … `<search showing the limit>` or none set' — plus
+     '; Decision: …' for 'none set' or 'only on exhaustion' (failure_paths). -->
 
 ## Fixes applied
 <!-- Confirmed findings fixed in the fix loop, with commits. 'None.' if none. -->

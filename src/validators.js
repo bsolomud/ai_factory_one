@@ -5,9 +5,10 @@ import { acAccounting, acceptanceCriteriaIds, acRef, backtickPaths, boundaryAmen
 import { artifactFor, CHECK_MODES } from './config.js'
 import { proofStamp } from './scan.js'
 import { isStacked } from './basehealth.js'
-import { claimRef, writtenClaims } from './claims.js'
-import { changedFiles, diffBase, generatedRules, isTestFile, matchesAny, REQUIRED_SLOTS, resolveSlot, reviewRuleGlobs, sourceFilesNeedingSpecs, substitute, targetedTests, untrackedFiles } from './profile.js'
+import { addedLines, claimRef, draftClaims, writtenClaims } from './claims.js'
+import { changedFiles, diffBase, generatedRules, guardPatterns, isTestFile, matchesAny, REQUIRED_SLOTS, resolveSlot, reviewRuleGlobs, sourceFilesNeedingSpecs, substitute, targetedTests, untrackedFiles } from './profile.js'
 import { readEvents, SKIP_KINDS } from './state.js'
+import { fetchAsks } from './retro.js'
 
 // Every validator: (ctx, param) → {ok:true} | {ok:false, reasons:[...]} | {skip:true, reason}.
 // Failure strings are instructions a model can act on — they land in Claude's
@@ -398,7 +399,7 @@ export const validators = {
     const rel = ctx.stageDef.output
     const artifact = rel && parseArtifact(artifactAbs(ctx, rel))
     if (!artifact) return fail(`artifact ${rel} does not exist yet`)
-    const body = normClaim(artifact.body)
+    const body = normClaim(humanPart(artifact.body).human) // the published part: below the marker nothing reaches the PR
     const reasons = changes
       .filter(c => !body.includes(normClaim(c.now)))
       .map(c => `the developer changed a decision ("${c.was}" → "${c.now}"), but ${rel} does not say "${c.now}" — state the new decision in the Description word for word, and remove what still describes the old one`)
@@ -470,6 +471,166 @@ export const validators = {
     return reasons.length ? { ok: false, reasons } : ok()
   },
 
+  // The PR description is read as fact by every reviewer, and claims_written
+  // never saw it: it is a run artifact, not a diff line. Each sentence of the
+  // draft that carries a universal or outcome word needs a row in the draft's
+  // own '## Claims written' (below '# Pipeline details', which is not part of
+  // the published body): proven by something that was run, narrowed, or 'Not
+  // verified' with a note that reaches Testing notes. A claim about work
+  // outside the repo needs the link and the command that read it.
+  pr_claims(ctx) {
+    const rel = ctx.stageDef.output
+    const artifact = rel && parseArtifact(artifactAbs(ctx, rel))
+    if (!artifact) return fail(`artifact ${rel} does not exist yet`)
+    const claims = draftClaims(artifact.body, ['Description', 'Testing notes', 'Ops notes', 'Reviewer guidance'])
+    if (!claims.length) return ok()
+    const shape = "| Claim | Proof | PR note | — Claim: the sentence as the draft has it (its first words are enough); Proof: the test you ran or the command and what it printed, in backticks, or 'narrowed: <what it said before>' after you rewrote the sentence to say only what is true, or 'Not verified' with a PR note. For a claim about work outside this repo: the link, and the command that read it, in backticks"
+    const quote = c => `${c.section}: "${c.text.slice(0, 90)}"`
+    const section = sections(artifact.body)['Claims written']
+    if (section === undefined) {
+      return fail(`the PR draft makes ${claims.length} claim(s) a reviewer will take as fact — sentences saying "unchanged", "fixes", "already", "only", "every" and the like — and nothing has checked them. Add '# Pipeline details' at the end of ${rel} (it is not published with the PR) and under it '## Claims written': ${shape}. Claims: ${claims.slice(0, 12).map(quote).join('; ')}${claims.length > 12 ? `; … ${claims.length - 12} more` : ''}`)
+    }
+    const table = tableRows(section)
+    const proofCol = columnIndex(table.header, /proof/, 1)
+    const noteCol = columnIndex(table.header, /note/, 2)
+    const rows = table.rows.map(r => ({ claim: normClaim(r[0] ?? ''), proof: (r[proofCol] ?? '').trim(), note: (r[noteCol] ?? '').trim() })).filter(r => r.claim.length >= 6)
+    const testing = normClaim(sections(humanPart(artifact.body).human)['Testing notes'] ?? '')
+    const reasons = []
+    const missing = []
+    for (const c of claims) {
+      const text = normClaim(c.text)
+      const row = rows.find(r => text.includes(r.claim) || r.claim.includes(text))
+      if (!row) { missing.push(c); continue }
+      const where = `"${c.text.slice(0, 70)}"`
+      if (/^not verified/i.test(row.proof)) {
+        const note = row.note.replace(/[—–-]/g, '').trim()
+        if (!note) reasons.push(`claim ${where} is 'Not verified' but has no PR note — one plain sentence for the PR's Testing notes`)
+        else if (!testing.includes(normClaim(row.note))) reasons.push(`'## Testing notes' in ${rel} must carry this sentence word for word (nobody verified ${where}): "${row.note}"`)
+      } else if (c.elsewhere && !(/https?:\/\/\S+/.test(row.proof) && /`[^`]+`/.test(row.proof))) {
+        reasons.push(`claim ${where} is about work outside this repo — its Proof needs the link AND the command that read it (in backticks). "A PR is open there" was written once with no such PR`)
+      } else if (!/`[^`]+`/.test(row.proof) && !/^narrowed\b/i.test(row.proof)) {
+        reasons.push(`claim ${where}: Proof must show what was run (a test path or a command and its result, in backticks), or say 'narrowed: …', or 'Not verified' with a PR note`)
+      }
+    }
+    if (missing.length) {
+      reasons.unshift(`${missing.length} claim(s) in the PR draft have no row in '## Claims written': ${missing.slice(0, 12).map(quote).join('; ')}${missing.length > 12 ? ` … ${missing.length - 12} more` : ''}. ${shape}`)
+    }
+    return reasons.length ? { ok: false, reasons } : ok()
+  },
+
+  // A guard is written for the input in hand and reviewed against nothing: a
+  // rescue list naming two of a library's three error classes, a credential
+  // filter covering one parameter of five, a language check that missed its
+  // regional variants. The profile says what a guard looks like in this repo
+  // (guards.patterns); every added line that matches needs a row in the test
+  // report's '## Input classes' naming the class the guard must cover and its
+  // members — 'listed' at TEST — and each member a test, or 'not reachable'
+  // with a search the gate re-runs — 'proven' at REVIEW.
+  guard_classes(ctx, level) {
+    const patterns = guardPatterns(ctx.profile)
+    if (!patterns.length) return ok()
+    const guards = guardLines(ctx, patterns)
+    if (!guards.length) return ok()
+    const rel = artifactFor(ctx.config, '-test-report.md')
+    const report = rel && parseArtifact(artifactAbs(ctx, rel))
+    if (!report) return fail(`cannot check guard classes: the test report does not exist yet`)
+    const shape = "| Guard | Class | Member | Proof | — Guard: `path:line` (or `path:from-to`); Class: what the guard must cover, named from its source (the library's error superclass, the full key family, the lookup chain, every input shape the framework accepts, an absent record, a size over the store's limit); Member: one member of that class per row; Proof: the test that covers it, in backticks, or 'not reachable: `<read-only search>` = <lines it prints>'"
+    const list = gs => gs.slice(0, 12).map(g => `${g.file}:${g.line} "${g.text.slice(0, 70)}"`).join('; ') + (gs.length > 12 ? `; … ${gs.length - 12} more` : '')
+    const section = sections(report.body)['Input classes']
+    if (section === undefined) {
+      return fail(`the change adds ${guards.length} guard(s) — lines that decide which inputs get through — and nothing lists the inputs each must handle. Add '## Input classes' under '# Pipeline details' in ${rel}: ${shape}. Guards: ${list(guards)}`)
+    }
+    const table = tableRows(section)
+    const rows = table.rows.map(r => ({ ref: claimRef(r[0] ?? ''), cls: (r[1] ?? '').trim(), member: (r[2] ?? '').trim(), proof: (r[3] ?? '').trim() })).filter(r => r.ref)
+    const reasons = []
+    const unlisted = guards.filter(g => !rows.some(r => r.ref.file === g.file && g.line >= r.ref.from && g.line <= r.ref.to))
+    if (unlisted.length) reasons.push(`${unlisted.length} guard(s) have no row in '## Input classes' of ${rel}: ${list(unlisted)}. ${shape}`)
+    for (const r of rows) {
+      const where = `${r.ref.file}:${r.ref.from}`
+      if (!r.cls || !r.member) { reasons.push(`'## Input classes' row for ${where} names no ${!r.cls ? 'class' : 'member'} — start from the source of the class (the library's hierarchy, the full key family), not from the one input the task shows`); continue }
+      if (level !== 'proven') continue
+      if (/^not reachable/i.test(r.proof)) {
+        const m = r.proof.match(/`([^`]+)`\s*(?:=|→|->|:)?\s*(\d+)?/)
+        const argv = m && readOnlySearchArgv(m[1])
+        if (!argv || m[2] === undefined) { reasons.push(`'## Input classes' row for ${where}, member "${r.member}": 'not reachable' needs the search that shows it and the number of lines it prints — 'not reachable: \`git grep -n <pattern> -- <paths>\` = 0'. The gate re-runs it`); continue }
+        const got = runEvidence(ctx.repoDir, argv)
+        if (got.error) reasons.push(`'## Input classes' row for ${where}, member "${r.member}": the gate could not re-run \`${m[1]}\` — ${got.error}`)
+        else if (got.hits !== Number(m[2])) reasons.push(`'## Input classes' row for ${where}, member "${r.member}" declares ${m[2]} line(s) for \`${m[1]}\`, but re-running it prints ${got.hits} — re-read what it finds before calling this member unreachable`)
+      } else if (!/`[^`]+`/.test(r.proof)) {
+        reasons.push(`'## Input classes' row for ${where}: member "${r.member}" has neither a test (its path, in backticks) nor 'not reachable' with a search — a member nobody tested is the one the reviewer names`)
+      }
+    }
+    return reasons.length ? { ok: false, reasons } : ok()
+  },
+
+  // A failure the change swallows, retries or skips has readers no symbol
+  // search finds: the code that reports it, the caller that receives the empty
+  // result, the timeout or retry limit that decides how long it all takes. A
+  // skipped remote failure was read by its caller as a wrong password and
+  // counted toward a lockout; a skip depended on a timeout nobody had set.
+  // Such a change needs a Coupling row whose Subject starts 'failure-path:'
+  // and whose Disposition answers all three — 'Reported by: …; Caller sees: …;
+  // Bounded by: …'. The row's own command is the search that finds the caller
+  // (evidence_verified re-runs it); 'Bounded by' carries the search showing
+  // where the limit is set, or 'none set'. 'none set' and 'only on exhaustion'
+  // are decisions, so the row carries the 'Decision: …' the developer picked.
+  failure_paths(ctx, sectionName) {
+    const rel = ctx.stageDef.output
+    const artifact = rel && parseArtifact(artifactAbs(ctx, rel))
+    if (!artifact) return fail(`artifact ${rel} does not exist yet`)
+    const all = sections(artifact.body)
+    const described = ctx.stageName === 'PLAN'
+      ? ['How we\'ll build it', 'Approach'].flatMap(n => String(all[n] ?? '').split('\n')).filter(l => FAILURE_WORDS.test(l)).map(l => l.trim())
+      : []
+    const patterns = guardPatterns(ctx.profile, 'failure_patterns')
+    const lines = ctx.stageName !== 'PLAN' && patterns.length ? guardLines(ctx, patterns) : []
+    if (!described.length && !lines.length) return ok()
+    const rows = evidenceRows(all[sectionName] ?? '').filter(r => /^failure-path\b/i.test(r.subject))
+    const shape = `a '## ${sectionName}' row: Subject 'failure-path: <what fails, and where>' | the search that finds the caller | Hits | 'Reported by: <the reporting call — on the first failure, every failure, or only on exhaustion>; Caller sees: <what the caller does with the empty, default or skipped result>; Bounded by: <the timeout or retry limit, with \`the search that shows where it is set\`, or none set>'`
+    const reasons = []
+    if (described.length && !rows.length) {
+      reasons.push(`the plan turns a failure into a skip, a retry or a fallback ("${described[0].slice(0, 100)}") and '## ${sectionName}' has no failure-path row. Who reports the failure, what the caller then sees, and what bounds the wait are not found by searching for a symbol — add ${shape}`)
+    }
+    const files = [...new Set(lines.map(l => l.file))].filter(f => !rows.some(r => r.subject.includes(f)))
+    if (files.length) {
+      reasons.push(`the diff adds failure handling in ${files.map(f => `${f} (line ${lines.find(l => l.file === f).line})`).join(', ')} with no failure-path row naming ${files.length > 1 ? 'those files' : 'that file'} in '## ${sectionName}' of ${rel} — add ${shape}`)
+    }
+    for (const r of rows) {
+      const cell = label => (r.disposition.match(new RegExp(`${label}\\s*:\\s*(.*?)(?=;?\\s*(?:Reported by|Caller sees|Bounded by|Decision)\\s*:|$)`, 'is'))?.[1] ?? '').trim()
+      const reported = cell('Reported by'); const caller = cell('Caller sees'); const bounded = cell('Bounded by')
+      const absent = [['Reported by', reported], ['Caller sees', caller], ['Bounded by', bounded]].filter(([, v]) => !v).map(([k]) => k)
+      if (absent.length) { reasons.push(`failure-path row "${r.subject}" does not answer '${absent.join("', '")}' — its Disposition reads 'Reported by: …; Caller sees: …; Bounded by: …'`); continue }
+      const unbounded = /\bnone set\b/i.test(bounded)
+      if (!unbounded) {
+        const cmd = bounded.match(/`([^`]+)`/)?.[1]
+        const argv = cmd && readOnlySearchArgv(cmd)
+        if (!argv) reasons.push(`failure-path row "${r.subject}": 'Bounded by' names a limit but not where it is set — add the read-only search that shows it, in backticks (git grep / grep / rg), or write 'none set'`)
+        else {
+          const got = runEvidence(ctx.repoDir, argv)
+          if (got.error || got.hits === 0) reasons.push(`failure-path row "${r.subject}": the search for the limit, \`${cmd}\`, ${got.error ? `could not be re-run — ${got.error}` : 'prints nothing'}. A limit nobody can find is not set: point at the line that sets it, or write 'none set'`)
+        }
+      }
+      if ((unbounded || /only on exhaustion/i.test(reported)) && cell('Decision').length < 12) {
+        reasons.push(`failure-path row "${r.subject}" says ${unbounded ? "no limit is set ('none set')" : "the failure is reported 'only on exhaustion'"} — that is a decision, not a detail. Put it to the developer at this gate as a pick, and record what they chose in the row: '; Decision: <their choice, in a sentence>'`)
+      }
+    }
+    return reasons.length ? { ok: false, reasons } : ok()
+  },
+
+  // Reviewers kept talking after the last feedback round: asks newer than it,
+  // wherever they were written. Asks the code host; says nothing when it
+  // cannot be reached.
+  review_asks_current(ctx) {
+    const events = readEvents(ctx.runDir)
+    const pr = events.filter(e => e.event === 'pr_opened').at(-1)
+    if (!pr?.number) return ok()
+    const since = events.filter(e => e.event === 'round_opened' && e.source === 'pr').reduce((t, e) => Math.max(t, Date.parse(e.at) || 0), 0)
+    let seen
+    try { seen = fetchAsks(ctx.repoDir, pr.number, since) } catch { return ok() }
+    if (seen.state !== 'OPEN' || !seen.asks.length) return ok()
+    return fail(`PR #${pr.number} has ${seen.asks.length} ask(s) newer than the last feedback round — in threads, review bodies or conversation comments (latest ${seen.asks.at(-1).at}): ${seen.asks.slice(0, 6).map(a => `"${a.text.slice(0, 70)}"`).join('; ')}${seen.asks.length > 6 ? ' …' : ''}. Take them in: 'pipeline round open pr --ref ${pr.url || pr.number}' lists every one as a row`)
+  },
+
   // A file whose name carries an ordered key that must be unique across every
   // branch (a migration version): a pilot run hand-picked a round value, it
   // collided with work merged meanwhile, the rename picked another round
@@ -523,7 +684,7 @@ export const validators = {
     const rel = ctx.stageDef.output
     const artifact = rel && parseArtifact(artifactAbs(ctx, rel))
     if (!artifact) return fail(`artifact ${rel} does not exist yet`)
-    const body = normClaim(artifact.body)
+    const body = normClaim(humanPart(artifact.body).human) // the published part: below the marker nothing reaches the PR
     const reasons = [...new Set(notes.map(n => n.pr_note))]
       .filter(note => !body.includes(normClaim(note)))
       .map(note => `a review finding was left unfixed on the developer's call, but ${rel} does not say so — put this under 'Reviewer guidance', word for word: "${note}"`)
@@ -1273,6 +1434,99 @@ function evidenceRows(text) {
     rows.push({ subject, command, rawCommand, hits, disposition: cells.slice(3).join(' ').trim(), line: i + 1 })
   })
   return rows
+}
+
+// Words that say a plan step turns a failure into something quieter.
+const FAILURE_WORDS = /\b(rescu(e|es|ed|ing)|retr(y|ies|ied|ying)|swallow(s|ed|ing)?|fall(s|ing)? back|fallbacks?|skip(s|ped|ping)? (it |them |the \w+ )?(when|if|on)\b.*\b(fail|error|timeout|unavailable|raise)|ignor(e|es|ed|ing) (the |any |an? )?(error|failure|exception|timeout)s?|best[- ]effort|fail(s|ing)? silently)\b/i
+
+// Added lines of the change that match one of the profile's guard patterns —
+// code only: a test's guard is its subject, not a guard of the product.
+function guardLines(ctx, patterns) {
+  const ambient = new Set(ctx.state?.git?.baseline_untracked || [])
+  return addedLines(ctx.repoDir, ctx.state?.git?.base || 'master', ambient)
+    .filter(l => l.text.trim() && !isTestFile(l.file, ctx.profile) && patterns.some(p => p.test(l.text)))
+    .map(l => ({ ...l, text: l.text.trim() }))
+}
+
+// Every ask a feedback round took in needs an answer before the round closes.
+// One row of '## Outcome' per ask: fixed (the commit, which must exist),
+// accepted (where the fix will be made — the stage the run reopens to),
+// refuted (the reply: its link once posted, or where the draft is), deferred
+// (a tracker key or link — or 'no ticket', the developer's own pick), or
+// not-an-ask (why). A deferral that is only a sentence in the PR is how three
+// follow-ups were lost in one retro batch.
+const ASK_OUTCOMES = ['fixed', 'accepted', 'refuted', 'deferred', 'not-an-ask']
+
+export function askReasons(ctx, asks, rel) {
+  const artifact = parseArtifact(artifactAbs(ctx, rel))
+  const shape = `| Ask | Outcome | Reference | — Ask: its id (A1, A2 …); Outcome: ${ASK_OUTCOMES.join(' / ')}; Reference: for fixed the commit, for accepted the stage the run reopens to, for refuted the reply (its link, or where the draft is), for deferred a tracker key or link (or 'no ticket' when the developer picked that), for not-an-ask why`
+  const ids = asks.map(a => a.id).join(', ')
+  if (!artifact) return [`${rel} does not exist yet — this round took in ${asks.length} ask(s) (${ids}); each needs a row in its '## Outcome' table: ${shape}`]
+  const table = tableRows(sections(artifact.body)['Outcome'] ?? '')
+  const rows = new Map()
+  for (const r of table.rows) {
+    const id = String(r[0] ?? '').replace(/[`*]/g, '').trim().toUpperCase().match(/^A\d+/)?.[0]
+    if (id) rows.set(id, { outcome: String(r[1] ?? '').replace(/[`*]/g, '').trim().toLowerCase(), ref: String(r[2] ?? '').trim() })
+  }
+  const reasons = []
+  const unanswered = asks.filter(a => !rows.has(a.id))
+  if (unanswered.length) {
+    reasons.push(`${unanswered.length} ask(s) this round took in have no row in '## Outcome' of ${rel}: ${unanswered.slice(0, 10).map(a => `${a.id} (${a.kind}, ${a.where || 'review'}) "${a.text.slice(0, 70)}"`).join('; ')}${unanswered.length > 10 ? ' …' : ''}. ${shape}`)
+  }
+  for (const a of asks) {
+    const row = rows.get(a.id)
+    if (!row) continue
+    const kind = ASK_OUTCOMES.find(o => row.outcome.startsWith(o))
+    if (!kind) { reasons.push(`ask ${a.id}: Outcome "${row.outcome}" is not one of ${ASK_OUTCOMES.join(' / ')}`); continue }
+    if (kind === 'fixed') {
+      const sha = row.ref.match(/\b[0-9a-f]{7,40}\b/i)?.[0]
+      let exists = false
+      if (sha) try { execFileSync('git', ['cat-file', '-e', `${sha}^{commit}`], { cwd: ctx.repoDir, stdio: 'ignore' }); exists = true } catch { /* not a commit here */ }
+      if (!exists) reasons.push(`ask ${a.id} is 'fixed' but its Reference names no commit that exists in this checkout${sha ? ` (${sha})` : ''} — give the commit that fixes it, or 'accepted' while the fix is still to be made`)
+    } else if (kind === 'deferred') {
+      if (!/\b[A-Z][A-Z0-9]+-\d+\b|https?:\/\/\S+|#\d+|\bno ticket\b/i.test(row.ref)) reasons.push(`ask ${a.id} is 'deferred' with nothing behind it — a sentence in the PR is not a follow-up. Reference a tracker key or link, or put the choice to the developer as a pick and record 'no ticket' when they choose that`)
+    } else if (row.ref.replace(/[—–-]/g, '').trim().length < 3) {
+      reasons.push(`ask ${a.id} is '${kind}' with an empty Reference — ${kind === 'refuted' ? 'the reply (its link, or where the draft is)' : kind === 'accepted' ? 'the stage the run reopens to' : 'why it asks for nothing'}`)
+    }
+  }
+  return reasons
+}
+
+// A feedback round opened AFTER the commits it covers. Those commits skipped
+// what a fix inside a round gets, so the round closes only once each has it:
+// a coupling row of its own — re-run like any other evidence row — and a
+// proof ledger stamped against the code as it now is. One pilot PR's fix was
+// committed three days before its round was opened; the round then recorded
+// the comments and nothing about the fix.
+export function lateCommitReasons(ctx, late, rel) {
+  const artifact = parseArtifact(artifactAbs(ctx, rel))
+  if (!artifact) return [`${rel} does not exist yet — this round was opened after ${late.length} commit(s) it covers (${late.map(c => c.oid).join(', ')}); write the round's artifact with a '## Late commits' table: Commit | Evidence command | Hits | Disposition`]
+  const section = sections(artifact.body)['Late commits']
+  const reasons = []
+  if (section === undefined) {
+    reasons.push(`${rel} has no '## Late commits' section — this round was opened after ${late.length} commit(s) it covers (${late.map(c => c.oid).join(', ')}). Add a table, one row or more per commit: Commit | Evidence command | Hits | Disposition — the search that shows who else writes or reads what the commit touched, and what its hits mean`)
+  } else {
+    const checked = validators.evidence_verified(ctx, 'Late commits')
+    if (!checked.ok) reasons.push(...checked.reasons)
+    const rows = evidenceRows(section)
+    for (const c of late) {
+      if (rows.some(r => r.subject.toLowerCase().startsWith(c.oid.slice(0, 7).toLowerCase()))) continue
+      reasons.push(`commit ${c.oid} ("${String(c.headline || '').slice(0, 70)}") was made before this round was opened and has no row in '## Late commits' of ${rel} — give it one, starting with its hash: the search for who else writes or reads what it touched, the hit count, and what the hits mean`)
+    }
+  }
+  const reportRel = artifactFor(ctx.config, '-test-report.md')
+  const report = reportRel && parseArtifact(artifactAbs(ctx, reportRel))
+  const planRel = artifactFor(ctx.config, '-plan.md')
+  const plan = planRel && parseArtifact(artifactAbs(ctx, planRel))
+  const affected = plan ? stampedPaths(plan.body) : []
+  if (report && affected.length > 0 && Array.isArray(report.frontmatter?.proofs) && report.frontmatter.proofs.length > 0) {
+    const current = proofStamp(ctx.repoDir, affected)
+    const stamp = String(report.frontmatter.proof_stamp ?? '').trim()
+    if (stamp !== current) {
+      reasons.push(`the proof ledger in ${reportRel} is stamped ${stamp || '(nothing)'}, but the code under test now hashes to ${current} — the late commit(s) changed it after the proofs were recorded. Re-run every proof against the code as it is (break it, see red, restore, see green), then re-stamp with 'pipeline proof-stamp'`)
+    }
+  }
+  return reasons
 }
 
 // The code a proof ledger is evidence about — what `pipeline proof-stamp`

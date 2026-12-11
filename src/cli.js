@@ -10,7 +10,7 @@ import { aggregate, runMetrics } from './metrics.js'
 import { boundaryAmendments, parseArtifact, pathsInSection, sections } from './artifacts.js'
 import { reconcile } from './reconcile.js'
 import { appendEvent, FINDING_CLASSES, newState, readEvents, readState, ROUND_SOURCES, writeState } from './state.js'
-import { runValidators, stampedPaths } from './validators.js'
+import { askReasons, lateCommitReasons, runValidators, stampedPaths } from './validators.js'
 import { couplingRow, matchingProbes, probeIssues, readProbes } from './probes.js'
 import { checkoutBranch, createWorktree, deleteBranch, mainWorktreeDir, removeWorktree } from './worktree.js'
 import * as paths from './paths.js'
@@ -18,7 +18,7 @@ import { codeGraph } from './codegraph.js'
 import { baseHealth, isStacked } from './basehealth.js'
 import { ndaCheck, termsFile } from './nda.js'
 import { frameworkProposalsFile, nextId, numberProposals, openProposals, parseProposals, readProposals, summary as proposalSummary, tally } from './proposals.js'
-import { collect as retroCollect, finish as retroFinish, openPrRework, proposalsFile, readLedger, retroDir } from './retro.js'
+import { collect as retroCollect, fetchAsks, finish as retroFinish, lateCommits, openPrRework, proposalsFile, readLedger, retroDir } from './retro.js'
 
 // Exit codes: 0 = success verdicts, 1 = BLOCKED/error. A non-zero exit surfaces
 // as a tool error to the model — a far stronger signal than prose.
@@ -1059,7 +1059,7 @@ const commands = {
   // when feedback arrives (pre-PR review, PR comments, red CI) and closed when
   // it has been worked; the findings inside it are recorded with `finding`.
   round(positional, flags) {
-    const { runDir, state } = loadRun(flags)
+    const { ctx, config, runDir, state } = loadRun(flags)
     const action = positional[0]
     const events = readEvents(runDir)
     const open = openRound(events)
@@ -1072,16 +1072,58 @@ const commands = {
         return emit({ verdict: 'ERROR', error: `round ${open.n} (${open.source}) is still open — close it first ('pipeline round close') so the ledger says when each round of feedback ended` }, 1)
       }
       const n = events.filter(e => e.event === 'round_opened').length + 1
-      appendEvent(runDir, { event: 'round_opened', n, source, stage: state.stage, ref: flags.ref || null, note: flags.note || '' })
+      // A PR round opened AFTER the fix it records: those commits got none of
+      // the feedback procedure's rigor, so the round carries them as late and
+      // cannot close until each has earned it. Only readable on the run's branch.
+      const onBranch = !state.git?.branch || currentBranch(ctx.repoDir) === state.git.branch
+      const late = source === 'pr' && onBranch
+        ? lateCommits(events, ctx.repoDir, diffBase(ctx.repoDir, state.git?.base || 'master')).map(c => ({ oid: c.oid.slice(0, 11), at: c.at, headline: c.headline }))
+        : []
+      // Every ask since the last PR round, wherever the reviewer wrote it —
+      // threads, review bodies, conversation comments. Taken in here so none
+      // can be left out of the round; the round closes when each has an answer.
+      let asks = []
+      let asksNote = null
+      if (source === 'pr') {
+        const number = Number(String(flags.ref || '').match(/(?:\/pull\/|^#?)(\d+)\/?$/)?.[1] || events.filter(e => e.event === 'pr_opened').at(-1)?.number || 0)
+        const since = events.filter(e => e.event === 'round_opened' && e.source === 'pr').reduce((t, e) => Math.max(t, Date.parse(e.at) || 0), 0)
+        if (!number) asksNote = `no PR is recorded for this run, so its asks could not be fetched — pass --ref <PR url or number>`
+        else try { asks = fetchAsks(ctx.repoDir, number, since).asks } catch (e) {
+          asksNote = `the code host could not be asked for PR #${number}'s comments (${String(e.stderr || e.message).trim().split('\n')[0].slice(0, 120)}) — take them in by hand: unresolved threads AND review bodies AND conversation comments`
+        }
+      }
+      appendEvent(runDir, { event: 'round_opened', n, source, stage: state.stage, ref: flags.ref || null, note: flags.note || '', ...(late.length && { late }), ...(asks.length && { asks }) })
+      const record = `record each finding it brought with 'pipeline finding --class <${FINDING_CLASSES.join('|')}> --missed-by <probe-or-none> --summary "<one line>"', then 'pipeline round close'`
       return emit({
         verdict: 'OK',
         round: n,
         source,
-        next_action: `round ${n} open — record each finding it brought with 'pipeline finding --class <${FINDING_CLASSES.join('|')}> --missed-by <probe-or-none> --summary "<one line>"', then 'pipeline round close'`
+        ...(late.length && { late_commits: late }),
+        ...(asks.length && {
+          asks,
+          comment_rows: asks.map(a => `| ${a.id} | @${a.author || '?'} · ${a.where || a.kind} | "${a.text.replace(/\|/g, '\\|').slice(0, 160)}" | | |`),
+          asks_note: `${asks.length} ask(s) since the last PR round, from threads, review bodies and conversation comments. Paste comment_rows into '## Comments' of ${LATE_ARTIFACT}; 'pipeline round close' is refused until each id has a row in '## Outcome' (Ask | Outcome | Reference): fixed / accepted / refuted / deferred (a tracker key, or the developer's 'no ticket' pick) / not-an-ask`
+        }),
+        ...(asksNote && { asks_note: asksNote }),
+        ...(source === 'pr' && !onBranch && { note: `this checkout is not on the run's branch (${state.git.branch}), so commits made before this round could not be read — open PR rounds from the branch` }),
+        next_action: late.length
+          ? `round ${n} open, AFTER ${late.length} commit(s) it covers (${late.map(c => c.oid).join(', ')}). They were made outside a round, so before 'pipeline round close' each needs a row in '## Late commits' of ${LATE_ARTIFACT} (Commit | Evidence command | Hits | Disposition — who else writes or reads what that commit touched), and the proof ledger must be re-proved and re-stamped against the code as it is now ('pipeline proof-stamp'). Also ${record}`
+          : `round ${n} open — ${record}`
       })
     }
     if (action === 'close') {
       if (!open) return emit({ verdict: 'ERROR', error: `no round is open — 'pipeline round open <${ROUND_SOURCES.join('|')}>' starts one` }, 1)
+      const opened = events.find(e => e.event === 'round_opened' && e.n === open.n) || {}
+      const late = opened.late || []
+      const asks = opened.asks || []
+      const closeCtx = { ...ctx, config, runDir, state, stageName: state.stage, stageDef: { output: LATE_ARTIFACT } }
+      const reasons = [
+        ...(asks.length ? askReasons(closeCtx, asks, LATE_ARTIFACT) : []),
+        ...(late.length ? lateCommitReasons(closeCtx, late, LATE_ARTIFACT) : [])
+      ]
+      if (reasons.length) {
+        return emit({ verdict: 'BLOCKED', round: open.n, reasons, next_action: `round ${open.n} stays open until every ask it took in has an answer${late.length ? ' and every commit made before it is accounted for' : ''} — then close again` }, 1)
+      }
       const findings = events.filter(e => e.event === 'finding_recorded' && e.round === open.n && !e.settles).length
       appendEvent(runDir, { event: 'round_closed', n: open.n, source: open.source, findings, note: flags.note || '' })
       return emit({ verdict: 'OK', round: open.n, source: open.source, findings, note: `round ${open.n} closed with ${findings} recorded finding(s)` })
@@ -1096,7 +1138,18 @@ const commands = {
       }))
       return emit({ verdict: 'OK', rounds, open: open?.n ?? null })
     }
-    return emit({ verdict: 'ERROR', error: `usage: pipeline round <open <source> | close | list>` }, 1)
+    // The guard holds a push on a closed run's branch while review comments
+    // newer than the last round stand unanswered. A push that answers none of
+    // them (a base merge, a CI retry) goes through on a recorded reason.
+    if (action === 'waive') {
+      const reason = String(flags.reason || '').trim()
+      if (reason.length < 8) {
+        return emit({ verdict: 'ERROR', error: `usage: pipeline round waive --reason "<why this push answers no review comment>" — the reason is the record` }, 1)
+      }
+      appendEvent(runDir, { event: 'round_waived', source: 'pr', stage: state.stage, reason })
+      return emit({ verdict: 'OK', waived: reason, note: `recorded — a push on this run's branch is let through until reviewers comment again. Comments standing now still need a round when they are answered.` })
+    }
+    return emit({ verdict: 'ERROR', error: `usage: pipeline round <open <source> | close | list | waive --reason "<why>">` }, 1)
   },
 
   // One finding, classified by what it was ABOUT and by which probe would have
@@ -1876,6 +1929,9 @@ function headSha(repoDir) {
     return null // no commits yet, or not a repo — the diagnostic simply won't be available
   }
 }
+
+// Where a round opened after its fixes accounts for them.
+const LATE_ARTIFACT = 'artifacts/09-pr-feedback.md'
 
 // The round currently taking findings, or null. Event-sourced like everything
 // else: the last `round_opened` without a matching `round_closed`.

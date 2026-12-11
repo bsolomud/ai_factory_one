@@ -52,7 +52,11 @@ Three more gates came out of the first `/pipeline-retro`:
   proven, narrowed, or carried to the PR as `Not verified`.
 - **Review fixes made after a run closed are no longer invisible.** `pipeline
   doctor` lists closed runs whose open PR moved with no feedback round. The
-  guard advises (never blocks) on a commit to such a branch. `pr_body_current`
+  guard advises (never blocks) on a commit to such a branch, and holds a
+  `git push` while the PR has review comments newer than the last feedback
+  round (`pipeline round waive --reason` lets through a push that answers
+  none). A round opened after its fixes lists them as late and closes only
+  once each has a coupling row and the proofs are re-stamped. `pr_body_current`
   blocks CI until a PR whose code changed in a feedback round is re-published.
 - **Runs end with an outcome.** `pipeline abort --outcome <abandoned|superseded|duplicate|resolved-without-code|merged-outside-run|blocked-external>`
   (with `--by <run>` for superseded); metrics count outcomes, and a run idle for
@@ -64,6 +68,22 @@ Three more gates came out of the first `/pipeline-retro`:
 - **Asks the developer can answer.** Stage agents write questions and summaries
   in the developer's language; scope options state their size; a code term in
   an artifact's developer half is explained in brackets once (`plain_language`).
+- **Four checks from the second `/pipeline-retro`** (25 PRs), all starting in
+  `observe` — they report what would have blocked and block nothing until
+  promoted in `pipeline.yml`:
+  - **`guard_classes`** (TEST, REVIEW). Every guard a change adds (the
+    profile's `guards.patterns`) names the class of inputs it must cover and
+    its members; each member has a test or a re-run `not reachable` search.
+  - **`failure_paths`** (PLAN, REVIEW). A failure the change swallows, retries
+    or skips has a `failure-path:` Coupling row: who reports it, what the
+    caller sees, what bounds the wait.
+  - **`pr_claims`** (PR). The description's own claims ("unchanged", "fixes",
+    "a PR is open") are proven, narrowed or carried as `Not verified`.
+  - **`review_asks_current`** (CI). Asks newer than the last feedback round.
+- **A feedback round takes in every ask.** `pipeline round open pr` fetches
+  threads, review bodies and conversation comments, and `round close` is
+  refused until each ask has an outcome — a deferral needs a tracker key or
+  the developer's recorded "no ticket".
 - **`keyed_file_collision`** (PR and CI). Files whose names carry an ordered key,
   declared in the profile as `keyed_files`, may not reuse a key on the base tip,
   fetched fresh.
@@ -323,6 +343,9 @@ conventions: { base_branch: master, branch_pattern: "T-<id>" }
 no_touch: ["vendored/**", "locales/!(en)/**", "schema.lock"]
 generated:                # optional — files a command writes, never a person
   - { path: "schema.lock", from: "migrations/**" }   # may change only together with one of its inputs
+guards:                   # optional — what a guard looks like in this repo (regexes on an added line)
+  patterns: ["\\brescue\\b", "\\.permit\\("]   # each match lists its input class and members (guard_classes)
+  failure_patterns: ["\\brescue\\b", "retry_on"]  # each match needs a failure-path Coupling row (failure_paths)
 ```
 
 The write boundary reads a deleted or moved file as touched, the same as an

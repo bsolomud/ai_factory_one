@@ -42,7 +42,8 @@ export function installProfile(home, slug, profile) {
 // Run the real executable, exactly as the model would.
 export function cli(args, { home, cwd, env: extraEnv = {} }) {
   const bin = path.join(PACKAGE_ROOT, 'bin', 'pipeline')
-  const env = { ...process.env, AI_FACTORY_HOME: home, CBM_BIN: '', ...extraEnv }
+  // No test reaches the real code host: a test that needs one passes its own shim.
+  const env = { ...process.env, AI_FACTORY_HOME: home, CBM_BIN: '', PIPELINE_GH: path.join(home, 'no-gh'), ...extraEnv }
   try {
     const stdout = execFileSync('node', [bin, ...args], { cwd, env, encoding: 'utf8' })
     return { code: 0, ...JSON.parse(stdout) }

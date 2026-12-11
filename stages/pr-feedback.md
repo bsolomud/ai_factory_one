@@ -7,9 +7,14 @@ FSM's sanctioned rework path (`pipeline reopen` → re-advance through the
 gates). This artifact records the round so feedback never reads as a clean run.
 
 ## Inputs
-1. The PR's unresolved review threads — comment body, author, file:line, plus
-   any request-changes review verdicts: via the code-hosting provider the PR
-   lives on, or ask the developer to paste them (the universal fallback).
+1. **Every ask on the PR since the last round, wherever it was written** —
+   unresolved threads, AND the body of every review (an approval's body
+   included), AND conversation comments, automated reviewers' too.
+   `pipeline round open pr` fetches them, splits each body into its asks, and
+   prints them as `asks` with ids (A1, A2 …) and ready `comment_rows`. In one
+   batch 16 of 59 valid asks sat outside the threads; three merged with no
+   reply and no ticket. If the code host cannot be asked, the command says so:
+   fetch them by hand, or ask the developer to paste them.
 2. The branch diff, `artifacts/01-context.md` (scope + acceptance criteria),
    `artifacts/02-plan.md` (the decisions reviewers may be challenging).
 
@@ -36,7 +41,14 @@ round needs). Below it: Comments, Replies, Outcome.
     propose a follow-up ticket, never silent scope creep.
   - **disputed** — you believe the reviewer is mistaken: draft the
     counter-argument with evidence; the developer arbitrates.
-- Fill `## Comments` as a table, one row per thread, with the proposed action.
+- Fill `## Comments` as a table, one row per ask (paste `comment_rows`), with
+  the proposed action.
+- **Every ask gets an answer before the round closes** (`round close` checks
+  the `## Outcome` table: Ask | Outcome | Reference). `fixed` — the commit;
+  `accepted` — the stage the run reopens to; `refuted` — the reply (its link,
+  or where the draft is); `deferred` — a tracker key or link, or `no ticket`
+  when the developer picked that (offer it as a pick, never assume it);
+  `not-an-ask` — why. A deferral that is only a sentence in the PR is refused.
 - **Record every comment as a finding**, whatever its class:
   `pipeline finding --class <coupling|population|proof|correctness|style|scope|other>
   --missed-by <probe name | none> --summary "<one line>" [--accepted|--rejected]`.
@@ -73,12 +85,21 @@ machinery, not as an edit:
   in Testing notes naming what a tester must try again. Publish it and run
   `pipeline pr-opened` again — `pr_body_current` blocks the CI gate until then.
   A pilot PR kept a resolved question and lacked the re-check its new code needed.
+- **The round comes before the fix.** On a closed run's branch the guard holds
+  `git push` while the PR carries review comments newer than the last feedback
+  round and no round is open. Open the round, then fix. A push that answers no
+  comment (a base merge, a CI retry) goes through on a recorded reason:
+  `pipeline round waive --reason "<why>"`.
 - **Fixes made outside this procedure still count.** If the developer already
   committed review fixes in a plain session (`pipeline doctor` lists PRs that
   moved after their run closed; the guard says so on commit), open the round
-  now, record those comments, and run the same rigor over the commits already
-  made: Coupling rows, re-proof, PR body. Two pilot PRs took every post-PR fix
-  that way, and that is where their later findings came from.
+  now. `round open pr` lists those commits as `late_commits`, and
+  `round close` is refused until each one has what a fix inside a round gets:
+  a row in this artifact's `## Late commits` (Commit | Evidence command | Hits
+  | Disposition — the gate re-runs the command, as for any Coupling row), and a
+  proof ledger re-proved and re-stamped against the code as it is now. Keep
+  the round open until then; refresh the PR body as well. Two pilot PRs took
+  every post-PR fix that way, and that is where their later findings came from.
 - Draft replies (verbatim, ready to post) for answer-only and disputed rows.
 - On a later round: archive the prior round's Comments / Replies / Outcome
   into `## History` under a collapsed `<details>` block; keep the sections

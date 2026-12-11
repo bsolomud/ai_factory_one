@@ -111,6 +111,13 @@ critic: { rounds: 0, blocking_open: 0 }
      |---------|------------------|------|-------------|
      | `notify_mode` writers | `git grep -n notify_mode -- app lib` | 3 | 2 reads (safe), 1 writer — the form, fixed here; no backfill exists ⇒ AC#2 covers existing rows |
 
+     A step that swallows, retries, skips or falls back on a FAILURE gets a row
+     whose Subject starts 'failure-path:' (machine-checked: failure_paths). Its
+     command is the search that finds the caller; its Disposition answers three
+     things, and carries the developer's Decision when the limit is 'none set'
+     or the report comes 'only on exhaustion':
+     | failure-path: the sync when the remote is down | `git grep -n sync_now -- app` | 2 | Reported by: the error tracker, on every failure; Caller sees: an empty list, shown as "nothing yet"; Bounded by: the client timeout `git grep -n read_timeout -- config` |
+
      Write 'None — <why this change couples to nothing outside its own diff>' if
      it genuinely does. A bare 'None.' is refused: the reason is the check. -->
 

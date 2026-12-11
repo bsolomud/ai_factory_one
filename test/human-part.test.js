@@ -141,8 +141,9 @@ test('templates: every artifact template splits at the marker and its guidance p
   assert.ok(artifactTemplates.length >= 9)
   for (const file of artifactTemplates) {
     const text = fs.readFileSync(path.join(dir, file), 'utf8')
-    const isPrDraft = file === 'pr-draft.md'
-    assert.equal(/^# Pipeline details\s*$/m.test(text), !isPrDraft, `${file}: marker presence`)
+    // The PR draft has the marker too: everything above it is the published
+    // body, and below it sit the proofs of the body's own claims.
+    assert.equal(/^# Pipeline details\s*$/m.test(text), true, `${file}: marker presence`)
     // Template comments carry vocabulary on purpose (they explain the gates);
     // the rendered content must not — so an untouched template is silent.
     const ctx = ctxFor({ root, repoDir: repo.dir, output: `artifacts/${file}` })
@@ -150,7 +151,6 @@ test('templates: every artifact template splits at the marker and its guidance p
     assert.equal(validators.plain_language(ctx).ok, true, `${file}: template guidance leaks vocabulary`)
     // An untouched template has empty sections (that is the sections gate's
     // job); what must hold here is the marker and the budgets.
-    if (isPrDraft) continue
     const budget = validators.human_part(ctx, [])
     assert.equal(budget.ok, true, `${file}: ${budget.reasons?.join(' | ')}`)
   }

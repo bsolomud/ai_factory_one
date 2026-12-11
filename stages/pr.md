@@ -28,6 +28,18 @@ artifacts' halves above their `# Pipeline details` lines.
   review finding the developer chose to leave (`pipeline finding … --deferred`)
   goes in word for word (`deferred_in_pr` checks it): the reviewer reads it
   from you instead of finding it.
+- **The draft's own claims** (`pr_claims` checks, and lists them): a sentence
+  in the description saying "unchanged", "fixes", "already", "only", "every"
+  and the like is read by every reviewer as fact, and no diff check sees it.
+  Seven PRs in one batch carried one the code did not back ("timing is
+  unchanged" on a path that now waited twice). End the draft with a
+  `# Pipeline details` line and under it `## Claims written`: Claim | Proof |
+  PR note — proven by something that was run (in backticks), `narrowed: …`
+  after rewriting the sentence, or `Not verified` with a note that Testing
+  notes carries word for word. A claim about work outside this repo ("fixed
+  elsewhere", "a PR is open", "a ticket exists") needs the link and the
+  command that read it. **Everything from `# Pipeline details` down stays out
+  of the published PR body** — publish only what is above it.
 - **Decisions the developer changed** (`Decision changed` lines in the plan's
   `## Amendments`): the Description states each new decision in the words
   recorded with it (`decisions_current` checks), and nothing in the draft
@@ -48,6 +60,8 @@ halves of the plan, context and test report, never by cold-reading the diff;
 before merge. Artifact complete;
 `pipeline advance`; the developer edits/approves the draft
 text at the gate. **Only after that approval** push the branch and open the PR
+with the draft's text ABOVE `# Pipeline details` as its body (the part below
+proves the body's claims and is never published)
 — as a DRAFT, ticket linked, never self-approved. (The guard physically blocks
 pushing before this gate is approved.) Record it at once:
 `pipeline pr-opened <the PR url>` — CI and PR feedback read it from

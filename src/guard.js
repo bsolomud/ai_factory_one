@@ -134,7 +134,7 @@ function decide(mode, input) {
     // may land in some run's worktree, which identifies the run by itself.
     if (mode === 'bash') {
       const command = input.tool_input?.command || ''
-      const stray = guardStrayTree(command, { repoDir, profile, active })
+      const stray = guardStrayTree(command, { repoDir, slug, profile, active })
       if (stray) return stray
       // The command's own target names its run before the session's cwd does:
       // a pilot session in one run's tree ran `git -C <other run's tree> push`
@@ -251,18 +251,58 @@ function shellSegments(command) {
 const SHELL_UTILITIES = new Set(['test', '[', 'cd', 'cp', 'mv', 'rm', 'ln', 'ls', 'cat', 'echo', 'mkdir', 'touch', 'true', 'false', 'sh', 'bash'])
 const GIT_TREE_VERBS = new Set(['add', 'commit', 'stash', 'checkout', 'switch', 'reset', 'restore', 'merge', 'rebase', 'cherry-pick', 'apply', 'rm', 'mv', 'clean', 'am', 'revert'])
 
-function guardStrayTree(command, { repoDir, profile, active }) {
+//
+// The rule is about the main checkout and nothing else. It once fired for any
+// directory that was not an active run's tree: a deploy of a finished run —
+// merging its branch in a temporary worktree of the same repo — was refused
+// twice, from the finished run's own tree and with `cd <the temporary tree>`
+// in front, and each time told to run inside an unrelated run's tree. So a
+// command is judged by where it will actually run (the shell's directory, then
+// every `cd` and `git -C` in the command), and only the repo's main checkout
+// counts. A place that cannot be read from the command is left alone.
+function guardStrayTree(command, { repoDir, slug, profile, active }) {
   const trees = active.map(r => r.state.git?.worktree).filter(Boolean)
   if (!trees.length || trees.length < active.length) return null // a run works in the main checkout itself
-  const here = realish(repoDir)
-  if (trees.some(t => realish(t) === here)) return null // already inside a run's tree
-  if (!runsInTree(command, profile)) return null
   if (trees.some(t => mentionsPath(command, t))) return null
-  const prefix = trees.length === 1 ? `cd ${trees[0]} && ` : 'cd <the run\'s worktree> && '
-  return deny(`this shell is in ${repoDir}, the main checkout — but every active pipeline run works in its own worktree (${trees.join(', ')}). Checks and git changes run here would test or change the wrong tree. Run it in the run's tree: ${prefix}${command.trim()} — each Bash call starts from the session's directory again, so repeat the cd prefix on every call. If this is the developer's own work in the main checkout, they can run it themselves with '!'.`)
+  const signatures = checkSignatures(profile)
+  let dir = realish(repoDir)
+  for (const tokens of shellSegments(command)) {
+    if (tokens[0] === 'cd' || tokens[0] === 'pushd') { dir = stepInto(dir, tokens[1]); continue }
+    if (!changesOrChecks(tokens, signatures)) continue
+    const at = tokens[0] === 'git' && tokens.includes('-C') ? stepInto(dir, tokens[tokens.indexOf('-C') + 1]) : dir
+    if (!at || !inMainCheckout(at, slug)) continue
+    const prefix = trees.length === 1 ? `cd ${trees[0]} && ` : 'cd <the run\'s worktree> && '
+    return deny(`this command would run in ${at}, the main checkout — but every active pipeline run works in its own worktree (${trees.join(', ')}). Checks and git changes run here would test or change the wrong tree. If it belongs to a run, run it in that run's tree: ${prefix}${command.trim()} — each Bash call starts from the session's directory again, so repeat the cd prefix on every call. Work that belongs to no active run (a deploy, a finished run's branch) is not judged in any other worktree of this repo: cd into that worktree in the same command. If this is the developer's own work in the main checkout, they can run it themselves with '!'.`)
+  }
+  return null
 }
 
-function runsInTree(command, profile) {
+// Where a `cd <target>` (or `git -C <target>`) leaves the command. null = not
+// readable from the text (a variable, a quoted path, `cd -`), never guessed.
+function stepInto(dir, target) {
+  if (!target || target === '~') return os.homedir()
+  let t = target
+  if (t.startsWith('~/')) t = path.join(os.homedir(), t.slice(2))
+  else if (t.startsWith('$HOME/')) t = path.join(os.homedir(), t.slice(6))
+  if (t === '-' || /["'`$*?]/.test(t)) return null
+  if (path.isAbsolute(t)) return realish(t)
+  return dir ? realish(path.resolve(dir, t)) : null
+}
+
+// Is this directory inside this repo's main checkout? A linked worktree keeps
+// `.git` as a file, the main checkout as a directory.
+function inMainCheckout(dir, slug) {
+  try {
+    if (!fs.existsSync(dir)) return false
+    const root = paths.gitRoot(dir)
+    if (!root || !fs.statSync(path.join(root, '.git')).isDirectory()) return false
+    return paths.repoSlug(root) === slug
+  } catch {
+    return false
+  }
+}
+
+function checkSignatures(profile) {
   const signatures = []
   for (const slot of Object.keys(profile?.commands || {})) {
     for (const entry of resolveSlot(profile, slot)) {
@@ -273,11 +313,12 @@ function runsInTree(command, profile) {
       signatures.push(sig)
     }
   }
-  for (const tokens of shellSegments(command)) {
-    if (tokens[0] === 'git' && GIT_TREE_VERBS.has(gitVerb(tokens))) return true
-    if (signatures.some(sig => sig.every((t, i) => tokens[i] === t))) return true
-  }
-  return false
+  return signatures
+}
+
+function changesOrChecks(tokens, signatures) {
+  if (tokens[0] === 'git') return GIT_TREE_VERBS.has(gitVerb(tokens))
+  return signatures.some(sig => sig.every((t, i) => tokens[i] === t))
 }
 
 // The subcommand after git's global options (`git -C x -c k=v commit` → commit).

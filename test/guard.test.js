@@ -205,6 +205,33 @@ test('every active run has a worktree: checks and git changes from the main chec
   assert.equal(fromClone('./lint.sh src/app.sh').decision, 'allow')
 })
 
+// A deploy of a finished run: its branch is merged in a temporary worktree of
+// the same repo while another run is active. Refused twice — from the finished
+// run's own tree, and with `cd <temporary tree>` in front.
+test('stray-tree rule is about the main checkout only: other worktrees of the repo are free', () => {
+  const { repo, home } = setup({ stage: 'IMPLEMENT' }) // run T-9, active
+  const slug = 'example.com-test-g-repo'
+  const wtActive = path.join(home, 'worktrees', slug, 'T-9')
+  const wtDone = path.join(home, 'worktrees', slug, 'T-8')
+  const lane = path.join(home, 'lane-tree')
+  for (const wt of [wtActive, wtDone, lane]) repo.git('worktree', 'add', '--detach', wt, 'master')
+  writeState(path.join(home, 'repos', slug, 'runs', 'T-9'), newState({ runId: 'T-9', repo: slug, stage: 'IMPLEMENT', worktree: wtActive }))
+  writeState(path.join(home, 'repos', slug, 'runs', 'T-8'), newState({ runId: 'T-8', repo: slug, stage: 'DONE', worktree: wtDone }))
+  const from = (cwd, command) => guard('bash', { cwd, session_id: SESSION, tool_input: { command } }).decision
+
+  assert.equal(from(wtDone, 'git merge --no-commit --no-ff master'), 'allow', 'shell in a finished run\'s tree')
+  assert.equal(from(wtDone, `cd ${lane} || exit 1\ngit merge --no-commit --no-ff master`), 'allow', 'cd into a third worktree')
+  assert.equal(from(repo.dir, `cd ${lane} && git merge --no-commit --no-ff master && ./run_tests.sh`), 'allow', 'from the main checkout, cd first')
+  assert.equal(from(repo.dir, `git -C ${lane} merge --no-ff master`), 'allow', 'git -C a third worktree')
+  assert.equal(from(lane, './run_tests.sh tests/app_test.sh'), 'allow', 'profile check in a third worktree')
+  assert.equal(from(repo.dir, 'cd "$LANE" && git merge master'), 'allow', 'unreadable target is never guessed')
+  // The rule itself still holds where it was meant to.
+  assert.equal(from(repo.dir, 'git merge --no-ff master'), 'deny', 'main checkout, no cd')
+  assert.equal(from(lane, `cd ${repo.dir} && git add -A`), 'deny', 'cd back into the main checkout')
+  assert.equal(from(lane, `git -C ${repo.dir} commit -m x`), 'deny', 'git -C the main checkout')
+  assert.equal(from(repo.dir, 'cd src && git add -A'), 'deny', 'a subdirectory of the main checkout')
+})
+
 test('stray-tree rule never fires outside an engaged session', () => {
   const { repo, home } = setup({ stage: 'IMPLEMENT', engaged: false })
   const slug = 'example.com-test-g-repo'
